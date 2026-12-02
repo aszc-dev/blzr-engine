@@ -3,13 +3,14 @@
    Runtime handle so tests and offline rendering can mount a graph on a
    private OfflineAudioContext without touching a live context."
   (:require
+   [blzr.engine.automation :as automation]
    [blzr.engine.catalog :as catalog]
    [blzr.engine.specs :as specs]
    [blzr.engine.webaudio :as webaudio]
    [lambdaisland.glogi :as log]
    [goog.object :as gobj]))
 
-(defrecord Runtime [ctx nodes aux-nodes node-types node-specs worklet-base worklets-ready?])
+(defrecord Runtime [ctx nodes aux-nodes node-types timelines node-specs worklet-base worklets-ready?])
 
 ;; ---- construction -----------------------------------------------------
 
@@ -26,6 +27,7 @@
                   :nodes (js/Map.)
                   :aux-nodes (js/Map.)
                   :node-types (js/Map.)
+                  :timelines (js/Map.)
                   :node-specs node-specs
                   :worklet-base worklet-base
                   :worklets-ready? false})))
@@ -163,12 +165,77 @@
       (log/error :audio {:msg "No spec found for node type" :type type}))))
 
 (defn get-audio-param [node param-name]
-  (or (gobj/get node param-name)
-      (when (and node (exists? (.-parameters node)))
-        (.get (.-parameters node) param-name))))
+  (let [prop (when node (gobj/get node param-name))
+        worklet-param (when (and node (exists? (.-parameters node)))
+                        (.get (.-parameters node) param-name))]
+    (or (when (instance? js/AudioParam prop) prop)
+        (when (instance? js/AudioParam worklet-param) worklet-param))))
+
+(defn- timeline-key [id param]
+  (str id ":" (name param)))
+
+(defn- delete-node-timelines! [timelines id]
+  (let [prefix (str id ":")]
+    (doseq [k (js/Array.from (.keys timelines))
+            :when (.startsWith k prefix)]
+      (.delete timelines k))))
+
+(defn- replay-calls! [param calls]
+  (doseq [[m & args] calls]
+    (.apply (aget param (name m))
+            param
+            (to-array (map #(if (vector? %) (js/Float32Array. (clj->js %)) %) args)))))
+
+(defn param-timeline
+  "Returns the pure automation timeline mirror for node `id`'s `param`, or nil."
+  [{:keys [timelines]} id param]
+  (.get timelines (timeline-key id param)))
+
+(defn param-value-at
+  "Evaluates node `id`'s `param` at time `t` using its timeline mirror, falling
+   back to the AudioParam's current intrinsic value."
+  [{:keys [nodes] :as rt} id param t]
+  (if-let [tl (param-timeline rt id param)]
+    (automation/value-at tl t)
+    (when-let [p (get-audio-param (.get nodes id) (name param))]
+      (.-value p))))
+
+(defn write-automation!
+  "Writes a relative automation `program` to node `id`'s `param` at `at`
+   (defaulting to `ctx.currentTime`). Holds the param's timeline at `at`, pins
+   the held value, inserts the shifted calls, replays them on the AudioParam,
+   prunes past events, and returns the updated timeline."
+  [{:keys [ctx nodes timelines]} {:keys [id param program at time->sec]
+                                  :or {time->sec identity}}]
+  (when-let [p (get-audio-param (.get nodes id) (name param))]
+    (let [t    (if (some? at) (double at) (.-currentTime ctx))
+          tk   (timeline-key id param)
+          tl   (or (.get timelines tk) (automation/timeline (.-value p)))
+          abs  (automation/shift t time->sec program)
+          res  (automation/write tl t abs {:cancel-and-hold? (fn? (.-cancelAndHoldAtTime p))})
+          next (automation/prune (:timeline res) t)]
+      (replay-calls! p (:calls res))
+      (.set timelines tk next)
+      next)))
+
+(defn trigger-param!
+  "Triggers an automation program (either a vector of calls or `{:on ... :off ...}`)
+   on node `id`'s `param`."
+  [rt {:keys [program] :as opts}]
+  (let [calls (if (map? program) (:on program) program)]
+    (when (seq calls)
+      (write-automation! rt (assoc opts :program calls)))))
+
+(defn release-param!
+  "Releases a gated automation program (`{:on ... :off ...}` or a vector of calls)
+   on node `id`'s `param`."
+  [rt {:keys [program] :as opts}]
+  (let [calls (if (map? program) (:off program) program)]
+    (when (seq calls)
+      (write-automation! rt (assoc opts :program calls)))))
 
 (defn set-param!
-  [{:keys [ctx nodes aux-nodes node-types node-specs]} {:keys [id param value]}]
+  [{:keys [ctx nodes aux-nodes node-types node-specs] :as rt} {:keys [id param value at]}]
   (let [node (.get nodes id)
         node-type (.get node-types id)
         processor-option? (set (:processor-options (get node-specs node-type)))
@@ -188,38 +255,28 @@
                 :loop         (set! (.-loop source) value)
                 nil)))
 
+          (get-audio-param node param-name)
+          (write-automation! rt {:id id
+                                 :param param
+                                 :at at
+                                 :program [[:setTargetAtTime value 0 (smoothing-tc node-type param-name)]]})
+
           (:interface cat-node)
-          (webaudio/write! ctx node cat-node param value
-                           {:smooth-tc (smoothing-tc node-type param-name)})
+          (webaudio/write! ctx node cat-node param value)
 
           :else
-          (let [prop (gobj/get node param-name)
-                worklet-param (when (exists? (.-parameters node))
-                                (.get (.-parameters node) param-name))]
-            (if (or (instance? js/AudioParam prop)
-                    (instance? js/AudioParam worklet-param))
-              (let [p (or prop worklet-param)
-                    now (.-currentTime ctx)]
-                (.cancelScheduledValues p now)
-                (.setTargetAtTime p value now (smoothing-tc node-type param-name)))
-              (gobj/set node param-name value))))))))
+          (gobj/set node param-name value))))))
 
 (defn schedule-param-ramp!
-  [{:keys [nodes]} {:keys [id param schedule]}]
-  (let [node (.get nodes id)
-        param-name (name param)]
-    (when node
-      (let [prop (gobj/get node param-name)
-            worklet-param (when (exists? (.-parameters node))
-                            (.get (.-parameters node) param-name))
-            p (or (when (instance? js/AudioParam prop) prop)
-                  (when (instance? js/AudioParam worklet-param) worklet-param))]
-        (when (and p (seq schedule))
-          (let [[first-entry & rest-entries] schedule]
-            (.cancelScheduledValues p (:at first-entry))
-            (.setValueAtTime p (:value first-entry) (:at first-entry))
-            (doseq [{:keys [value at]} rest-entries]
-              (.linearRampToValueAtTime p value at))))))))
+  [rt {:keys [id param schedule]}]
+  (when (seq schedule)
+    (let [[first-entry & rest-entries] schedule
+          t0 (:at first-entry)
+          program (into [[:setValueAtTime (:value first-entry) 0]]
+                        (map (fn [{:keys [value at]}]
+                               [:linearRampToValueAtTime value (max 0 (- at t0))]))
+                        rest-entries)]
+      (write-automation! rt {:id id :param param :at t0 :program program}))))
 
 (defn load-sample!
   [{:keys [ctx nodes aux-nodes]} {:keys [id file]}]
@@ -268,7 +325,7 @@
       (catch js/Error _))))
 
 (defn destroy-node!
-  [{:keys [nodes aux-nodes node-types node-specs]} id]
+  [{:keys [nodes aux-nodes node-types timelines node-specs]} id]
   (when-let [node (.get nodes id)]
     (stop-and-disconnect! node)
     (.delete nodes id))
@@ -284,6 +341,7 @@
     (.delete aux-nodes id))
 
   (.delete node-types id)
+  (delete-node-timelines! timelines id)
   (log/info :audio {:msg "Destroyed Node" :id id}))
 
 (defn resolve-source-node
@@ -400,20 +458,21 @@
   "Disconnects every live node and clears bookkeeping, leaving the context
    running. Used by the OSC patch-apply protocol between full teardown and
    :audio/restore-graph rebuild."
-  [{:keys [nodes aux-nodes node-types]}]
+  [{:keys [nodes aux-nodes node-types timelines]}]
   (.forEach nodes (fn [node _id]
                     (try
                       (when (exists? (.-disconnect node)) (.disconnect node))
                       (catch js/Error _))))
   (.clear nodes)
   (.clear aux-nodes)
-  (.clear node-types))
+  (.clear node-types)
+  (.clear timelines))
 
 (defn stop-all!
   "Stops and disconnects every live node, clears bookkeeping. Used for full
    teardown (test isolation / context close) — unlike reset-graph!, this also
    stops sources so nothing keeps playing after the context closes."
-  [{:keys [nodes aux-nodes node-types]}]
+  [{:keys [nodes aux-nodes node-types timelines]}]
   (.forEach nodes (fn [node _id]
                     (try
                       (when (exists? (.-stop node)) (.stop node))
@@ -421,7 +480,8 @@
                       (catch js/Error _))))
   (.clear nodes)
   (.clear node-types)
-  (.clear aux-nodes))
+  (.clear aux-nodes)
+  (.clear timelines))
 
 (defn mount!
   "Instantiates a flow {:nodes {id {:type :data}} :edges [..]} on this
