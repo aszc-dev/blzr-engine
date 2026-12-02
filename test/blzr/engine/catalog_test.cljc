@@ -13,6 +13,7 @@
       (testing (name k)
         (is (= k (:key n)))
         (is (string? (:name n)))
+        (is (= (:name n) (:label n)))
         (is (contains? valid-cats (:category n)))
         (is (string? (:capability n)))
         (is (vector? (:inputs n)))
@@ -56,14 +57,97 @@
 (deftest no-shipped-node-leaves-unbounded-ui-range
   (is (= [] (catalog/needs-ui-range catalog/nodes))))
 
+(deftest every-face-fits-within-ten-rows-with-params-first
+  (doseq [[k n] catalog/nodes]
+    (testing (name k)
+      (let [rows (catalog/face n)
+            visual-r (get-in n [:visual :rows] 0)
+            param-flags (map #(= :param (:widget %)) rows)]
+        (is (<= (count rows) catalog/max-face-rows))
+        (is (<= (+ (count rows) visual-r) catalog/max-face-rows))
+        (is (= param-flags (concat (filter true? param-flags) (filter false? param-flags)))
+            "all :param rows must precede non-param rows")))))
+
+(deftest every-param-has-one-left-handle-at-its-face-row
+  (doseq [[k n] catalog/nodes]
+    (testing (name k)
+      (let [rows (catalog/face n)
+            param-members (filterv #(= :param (:widget %)) (:members n))
+            left-handles (:left (catalog/handles n))
+            left-geom (filterv #(= :left (:side %)) (catalog/geometry n))]
+        (is (= (count param-members) (count left-handles) (count left-geom)))
+        (doseq [[[row m] g] (map vector left-handles left-geom)]
+          (is (= m (nth rows row)))
+          (is (= (:name m) (:id g)))
+          (is (= 0.0 (:x g)))
+          (is (= (+ catalog/header-height (* row catalog/row-height) (/ catalog/row-height 2.0))
+                 (:y g))))))))
+
+(deftest no-two-handles-on-a-rail-violate-the-pitch-rule
+  (let [check-rail (fn [hs coord-k expected-pitch]
+                     (let [coords (sort (map coord-k hs))]
+                       (doseq [[a b] (partition 2 1 coords)]
+                         (is (>= (- b a) (- expected-pitch 1e-9))))
+                       (doseq [h hs]
+                         (is (<= (:hit-size h) (+ expected-pitch 1e-9))))))]
+    (doseq [[k n] catalog/nodes]
+      (testing (name k)
+        (let [geom (catalog/geometry n)
+              by-side (group-by :side geom)]
+          (doseq [side [:top :bottom]
+                  :let [hs (get by-side side)]
+                  :when (> (count hs) 1)]
+            (check-rail hs :x (/ (double catalog/cell-size) (inc (count hs)))))
+          (doseq [side [:left :right]
+                  :let [hs (get by-side side)]
+                  :when (> (count hs) 1)]
+            (check-rail hs :y (double catalog/row-height))))))))
+
+(deftest dynamic-rail-counts-and-bank-collapse
+  (let [split (catalog/node :split)
+        h2    (catalog/handles split)
+        h8    (catalog/handles split {:numberOfOutputs 8})
+        g16   (filterv #(= :bottom (:side %)) (catalog/geometry split {:numberOfOutputs 16}))
+        g32   (filterv #(= :bottom (:side %)) (catalog/geometry split {:numberOfOutputs 32}))]
+    (is (= [:left :right] (:bottom h2)))
+    (is (= 8 (count (:bottom h8))))
+    (is (= 16 (count g16)))
+    (is (every? #(<= (:hit-size %) (/ (double catalog/cell-size) 17.0)) g16))
+    (is (= 1 (count g32)))
+    (is (true? (:bank? (first g32))))
+    (is (= 32 (:count (first g32))))))
+
+(deftest legacy-node-specs-matches-existing-specs-surface
+  (let [legacy (catalog/legacy-node-specs catalog/nodes)]
+    (is (= (set (keys specs/node-specs)) (set (keys legacy))))
+    (doseq [[k orig] specs/node-specs
+            :let [derived (get legacy k)]]
+      (testing (name k)
+        (is (= (:name orig) (:name derived)))
+        (is (= (:native-type orig) (:native-type derived)))
+        (is (= (:inputs orig) (:inputs derived)))
+        (is (= (:outputs orig) (:outputs derived)))
+        (is (= (set (keys (:params orig))) (set (keys (:params derived)))))))))
+
 #?(:clj
-   (deftest needs-ui-range-flags-unbounded-params-and-unknown-interface-throws
-     (let [model (catalog/read-webaudio-model)
-           bare  (catalog/derive-catalog model
-                                         {:amp {:interface "GainNode" :name "Gain"
-                                                :category :effect :capability "Gain"}}
-                                         {})]
+   (deftest face-overflow-and-custom-order-on-panner-and-validation
+     (let [model  (catalog/read-webaudio-model)
+           bare   (catalog/derive-catalog model
+                                          {:amp {:interface "GainNode" :name "Gain"
+                                                 :category :effect :capability "Gain"}}
+                                          {})
+           pan3d  (catalog/derive-node model :pan3d
+                                       {:interface "PannerNode" :name "3D Panner"
+                                        :category :effect :capability "3D spatialization"
+                                        :face [:coneInnerAngle :panningModel]})
+           rows   (catalog/face pan3d)
+           hidden (catalog/inside pan3d)]
        (is (= [[:amp :gain]] (catalog/needs-ui-range bare)))
+       (is (= 10 (count rows)))
+       (is (= 6 (count (filter #(= :param (:widget %)) rows))))
+       (is (= :coneInnerAngle (:name (nth rows 6))))
+       (is (= :panningModel (:name (nth rows 7))))
+       (is (seq hidden))
        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Unknown Web Audio interface"
                              (catalog/derive-node model :bad {:interface "NopeNode" :name "Bad"
                                                               :category :effect :capability ""}))))))

@@ -1,12 +1,21 @@
 (ns blzr.engine.catalog
   "Single source of truth for blzr nodes: generated Web Audio spec data merged
-   with human overrides and custom (worklet, MIDI) node definitions."
+   with human overrides and custom (worklet, MIDI) node definitions, plus pure
+   derivations for the node shell face, handles, rail geometry and legacy specs."
   #?(:cljs (:require-macros [blzr.engine.catalog :refer [compiled-catalog]]))
   (:require [blzr.engine.midi.specs :as midi]
             #?(:clj [clojure.edn :as edn])
-            #?(:clj [clojure.java.io :as io])))
+            #?(:clj [clojure.java.io :as io])
+            [clojure.string :as str]))
 
 (def ^:private f32-bound 1e38)
+
+(def cell-size 192)
+(def header-height 24)
+(def row-height 16)
+(def max-face-rows 10)
+(def bank-threshold 24)
+(def default-hit-size 16.0)
 
 (def category-order
   [:source :effect :routing :midi :output])
@@ -23,9 +32,10 @@
          :name "Oscillator"
          :category :source
          :capability "Generates periodic waveforms for synthesis and modulation."
-         :members {:frequency {:label "Freq" :min 0 :scale :log}
-                   :detune    {:label "Detune" :min -4800 :max 4800}
-                   :type      {:label "Wave" :enum ["sine" "square" "sawtooth" "triangle" "glottal"]}}}
+         :members {:frequency    {:label "Freq" :min 0 :scale :log}
+                   :detune       {:label "Detune" :min -4800 :max 4800}
+                   :type         {:label "Wave" :enum ["sine" "square" "sawtooth" "triangle" "glottal"]}
+                   :periodicWave {:label "Periodic Wave" :presets ["glottal"]}}}
 
    :amp {:interface "GainNode"
          :name "Gain / VCA"
@@ -37,6 +47,7 @@
          :name "Filter"
          :category :effect
          :capability "Shapes frequency content with resonant lowpass, highpass, bandpass, shelving, peaking, notch, and allpass modes."
+         :visual {:kind :response :rows 3}
          :members {:frequency {:label "Cutoff" :scale :log}
                    :Q         {:label "Resonance" :min 0.0001 :max 1000 :scale :log}
                    :detune    {:label "Detune" :min -4800 :max 4800}
@@ -47,6 +58,7 @@
          :name "Delay"
          :category :effect
          :capability "Delays the incoming signal in time for echo, slapback, rhythmic repeats, and feedback networks."
+         :create-args [5.0]
          :members {:delayTime    {:label "Time (s)" :default 0.3 :max 5.0}
                    :maxDelayTime {:default 5.0 :min 0.01 :max 10.0}}}
 
@@ -54,6 +66,7 @@
           :name "Compressor"
           :category :effect
           :capability "Reduces dynamic range by applying threshold-based compression with attack/release shaping."
+          :visual {:kind :reduction :rows 1}
           :members {:threshold {:label "Thresh"}
                     :knee      {:label "Knee"}
                     :ratio     {:label "Ratio"}
@@ -69,7 +82,8 @@
    :scope {:interface "AnalyserNode"
            :name "Oscilloscope"
            :category :output
-           :capability "Analyzes incoming signal data for oscilloscope and spectrum visualization."}
+           :capability "Analyzes incoming signal data for oscilloscope and spectrum visualization."
+           :visual {:kind :scope :rows 4}}
 
    :const {:interface "ConstantSourceNode"
            :name "Constant"
@@ -96,6 +110,7 @@
              :name "Sampler"
              :category :source
              :capability "Plays buffer-based sampled audio with transport and pitch controls."
+             :native-type nil
              :members {:playbackRate {:label "Speed" :min 0.01 :max 10 :step 0.01}
                        :detune       {:label "Detune" :min -4800 :max 4800 :step 1}
                        :loop         {:label "Loop"}}}
@@ -103,20 +118,25 @@
    :mic {:interface "MediaStreamAudioSourceNode"
          :name "Microphone"
          :category :source
-         :capability "Captures live audio from the system microphone input."}
+         :capability "Captures live audio from the system microphone input."
+         :native-type nil}
 
    :split {:interface "ChannelSplitterNode"
            :name "Ch. Splitter"
            :category :routing
            :capability "Splits a multichannel stream into separate channel outputs."
+           :create-args [2]
            :outputs [:left :right]
+           :output-indices {:left 0 :right 1}
            :members {:numberOfOutputs {:default 2 :min 1 :max 32}}}
 
    :merge {:interface "ChannelMergerNode"
            :name "Ch. Merger"
            :category :routing
            :capability "Combines separate channel inputs into a single multichannel stream."
+           :create-args [2]
            :inputs [:left :right]
+           :input-indices {:left 0 :right 1}
            :members {:numberOfInputs {:default 2 :min 1 :max 32}}}
 
    :out {:interface "AudioDestinationNode"
@@ -132,6 +152,7 @@
    :inputs (:inputs spec)
    :outputs (:outputs spec)
    :cv-outputs (:cv-outputs spec)
+   :handle-inference (:handle-inference spec)
    :members (mapv (fn [[k p]]
                     (cond-> {:name k
                              :kind :attribute
@@ -176,6 +197,7 @@
               :category :source
               :capability "Synthesizes textures by scrubbing and spraying overlapping audio grains."
               :worklet-name "granular-processor"
+              :worklet-options {:numberOfInputs 0 :outputChannelCount [2]}
               :inputs []
               :outputs [:audio-out]
               :members [{:name :density :kind :attribute :widget :param :default 20 :min 0 :max 200 :label "Density" :scale :log}
@@ -188,6 +210,7 @@
            :category :source
            :capability "Generates white, pink, or brown noise for percussion, textures, and modulation."
            :worklet-name "noise-processor"
+           :processor-options [:type]
            :inputs []
            :outputs [:audio-out]
            :members [{:name :type :kind :attribute :widget :enum
@@ -213,62 +236,70 @@
 (defn- default-ports [n port-kw]
   (if (and (number? n) (pos? n)) [port-kw] []))
 
-(defn- member->param [{:keys [name widget label default min max enum presets scale step as]}]
+(defn- member->param [{:keys [name widget label default min max enum presets scale step as construct?]}]
   (let [param-type (cond
-                     (= :param widget)           :audio-param
-                     (or enum (seq presets))     :enum
-                     (= :bool widget)            :bool
-                     (= :number widget)          :number)]
-    (when (and label param-type)
+                     (= :param widget)       :audio-param
+                     (or enum (seq presets)) :enum
+                     (= :bool widget)        :bool
+                     (= :number widget)      :number)]
+    (when (and label param-type (not construct?))
       [(or as name)
        (cond-> {:label label :type param-type}
-         (some? default)       (assoc :default default)
-         (some? min)           (assoc :min min)
-         (some? max)           (assoc :max max)
-         (or enum presets)     (assoc :options (or enum presets))
-         scale                 (assoc :scale scale)
-         step                  (assoc :step step))])))
+         (some? default)   (assoc :default default)
+         (some? min)       (assoc :min min)
+         (some? max)       (assoc :max max)
+         (or enum presets) (assoc :options (or enum presets))
+         scale             (assoc :scale scale)
+         step              (assoc :step step))])))
 
 (defn- derive-params [members]
   (into {} (keep member->param) members))
+
+(def ^:private passthrough-keys
+  [:visual :face :create-args :worklet-name :worklet-options
+   :processor-options :input-indices :output-indices :cv-outputs :handle-inference])
 
 (defn derive-node
   "Derives one catalog node by merging an override onto its Web Audio spec
    interface (when `:interface` is set) or normalizing a custom node."
   [model node-key spec]
-  (if-let [iface (:interface spec)]
-    (let [raw (get-in model [:nodes iface])]
-      (when-not raw
-        (throw (ex-info (str "Unknown Web Audio interface: " iface)
-                        {:node node-key :interface iface})))
-      (let [overrides (:members spec)
-            members (->> (:members raw)
-                         (filter shipped?)
-                         (mapv (fn [m] (merge-member m (get overrides (:name m))))))
-            io (:io raw)]
-        {:key        node-key
-         :name       (:name spec)
-         :category   (:category spec)
-         :interface  iface
-         :capability (:capability spec)
-         :io         io
-         :support    (:support raw)
-         :inputs     (if (contains? spec :inputs) (:inputs spec) (default-ports (:noi io) :audio-in))
-         :outputs    (if (contains? spec :outputs) (:outputs spec) (default-ports (:noo io) :audio-out))
-         :members    members
-         :params     (derive-params members)}))
-    (let [members (vec (:members spec))]
-      (cond-> {:key        node-key
-               :name       (:name spec)
-               :category   (:category spec)
-               :interface  nil
-               :capability (:capability spec)
-               :inputs     (vec (:inputs spec))
-               :outputs    (vec (:outputs spec))
-               :members    members
-               :params     (derive-params members)}
-        (:worklet-name spec) (assoc :worklet-name (:worklet-name spec))
-        (:cv-outputs spec)   (assoc :cv-outputs (:cv-outputs spec))))))
+  (let [extra (select-keys spec passthrough-keys)]
+    (if-let [iface (:interface spec)]
+      (let [raw (get-in model [:nodes iface])]
+        (when-not raw
+          (throw (ex-info (str "Unknown Web Audio interface: " iface)
+                          {:node node-key :interface iface})))
+        (let [overrides (:members spec)
+              members (->> (:members raw)
+                           (filter shipped?)
+                           (mapv (fn [m] (merge-member m (get overrides (:name m))))))
+              io (:io raw)]
+          (cond-> (merge {:key        node-key
+                          :name       (:name spec)
+                          :label      (:name spec)
+                          :category   (:category spec)
+                          :interface  iface
+                          :capability (:capability spec)
+                          :io         io
+                          :support    (:support raw)
+                          :inputs     (if (contains? spec :inputs) (:inputs spec) (default-ports (:noi io) :audio-in))
+                          :outputs    (if (contains? spec :outputs) (:outputs spec) (default-ports (:noo io) :audio-out))
+                          :members    members
+                          :params     (derive-params members)}
+                         extra)
+            (contains? spec :native-type) (assoc :native-type (:native-type spec)))))
+      (let [members (vec (:members spec))]
+        (merge {:key        node-key
+                :name       (:name spec)
+                :label      (:name spec)
+                :category   (:category spec)
+                :interface  nil
+                :capability (:capability spec)
+                :inputs     (vec (:inputs spec))
+                :outputs    (vec (:outputs spec))
+                :members    members
+                :params     (derive-params members)}
+               extra)))))
 
 (defn derive-catalog
   "Builds the complete node catalog map `{node-key node-entry}`."
@@ -289,6 +320,165 @@
              :when (and (= :param widget)
                         (or (unbounded-float? min) (unbounded-float? max)))]
          [k name])))
+
+(def ^:private settable-widgets #{:param :enum :bool :number :object})
+
+(defn- settable-members [node]
+  (filterv #(contains? settable-widgets (:widget %)) (:members node)))
+
+(defn- order-non-params [members face-order]
+  (if-not (seq face-order)
+    members
+    (let [by-name (into {} (map (juxt :name identity)) members)
+          picked  (into [] (keep by-name) face-order)
+          seen    (set (map :name picked))]
+      (into picked (remove #(contains? seen (:name %))) members))))
+
+(defn- split-face [node]
+  (let [settable   (settable-members node)
+        params     (filterv #(= :param (:widget %)) settable)
+        others     (order-non-params (filterv #(not= :param (:widget %)) settable) (:face node))
+        ordered    (into params others)
+        visual-r   (get-in node [:visual :rows] 0)
+        limit      (max (count params) (- max-face-rows visual-r))]
+    {:rows   (vec (take limit ordered))
+     :inside (vec (drop limit ordered))}))
+
+(defn face
+  "Ordered vector of members displayed on the node face (≤ 10 rows): every
+   `:param` first (they own left-edge handles), then remaining settable members
+   in IDL order (or the override's `:face` order) while rows remain."
+  [node]
+  (:rows (split-face node)))
+
+(defn inside
+  "Settable members that did not fit on the node face."
+  [node]
+  (:inside (split-face node)))
+
+(defn- member-default [node member-kw]
+  (some #(when (= member-kw (:name %)) (:default %)) (:members node)))
+
+(defn- resolve-rail-ports [node data io-key option-kw fallback-ports prefix]
+  (let [io-val (get-in node [:io io-key])]
+    (if (= :see-notes io-val)
+      (let [n (long (or (get data option-kw) (member-default node option-kw) (count fallback-ports)))]
+        (if (and (= n (count fallback-ports)) (seq fallback-ports))
+          (vec fallback-ports)
+          (mapv #(keyword (str prefix "-" %)) (range n))))
+      (vec fallback-ports))))
+
+(defn handles
+  "Declared handle slots for `node` (optionally parameterized by current `data`):
+   `{:top [...] :bottom [...] :left [[row member] ...] :right [...]}`."
+  ([node] (handles node nil))
+  ([node data]
+   (let [cv-outs (vec (or (:cv-outputs node) []))
+         top     (resolve-rail-ports node data :noi :numberOfInputs (:inputs node) "in")
+         bottom  (if (seq cv-outs)
+                   []
+                   (resolve-rail-ports node data :noo :numberOfOutputs (:outputs node) "out"))
+         left    (vec (keep-indexed (fn [row m]
+                                      (when (= :param (:widget m))
+                                        [row m]))
+                                    (face node)))]
+     {:top    top
+      :bottom bottom
+      :left   left
+      :right  cv-outs})))
+
+(defn- horizontal-rail [side handle-type y ports bank-id]
+  (let [n (count ports)]
+    (cond
+      (zero? n) []
+      (> n bank-threshold)
+      [{:side side
+        :id bank-id
+        :type handle-type
+        :x (/ (double cell-size) 2.0)
+        :y (double y)
+        :hit-size default-hit-size
+        :bank? true
+        :count n
+        :ports ports}]
+      :else
+      (let [pitch (/ (double cell-size) (inc n))
+            hit   (min default-hit-size pitch)]
+        (vec (map-indexed
+              (fn [i id]
+                {:side side
+                 :id id
+                 :type handle-type
+                 :x (* pitch (inc i))
+                 :y (double y)
+                 :hit-size hit})
+              ports))))))
+
+(defn- row-center-y [row]
+  (+ (double header-height) (* row (double row-height)) (/ (double row-height) 2.0)))
+
+(defn geometry
+  "Pure handle coordinates `[{:side :id :type :x :y :hit-size ...}]` for `node`
+   (straddling the 192×192 shell edge)."
+  ([node] (geometry node nil))
+  ([node data]
+   (let [{:keys [top bottom left right]} (handles node data)
+         top-hs    (horizontal-rail :top :target 0 top :in-bank)
+         bottom-hs (horizontal-rail :bottom :source cell-size bottom :out-bank)
+         left-hs   (mapv (fn [[row m]]
+                           {:side :left
+                            :id (or (:as m) (:name m))
+                            :type :target
+                            :x 0.0
+                            :y (row-center-y row)
+                            :row row
+                            :hit-size default-hit-size})
+                         left)
+         right-hs  (vec (map-indexed
+                         (fn [i id]
+                           {:side :right
+                            :id id
+                            :type :source
+                            :x (double cell-size)
+                            :y (row-center-y i)
+                            :row i
+                            :hit-size default-hit-size})
+                         right))]
+     (-> []
+         (into top-hs)
+         (into bottom-hs)
+         (into left-hs)
+         (into right-hs)))))
+
+(defn- interface->native-type [iface]
+  (when (and iface (str/ends-with? iface "Node"))
+    (subs iface 0 (- (count iface) 4))))
+
+(defn legacy-node-specs
+  "Projects `catalog` into the legacy `blzr.engine.specs/node-specs` map shape
+   for existing runtime and app consumers."
+  [catalog]
+  (into {}
+        (for [[k n] catalog
+              :when (not= k :out)]
+          (let [native-type (if (contains? n :native-type)
+                              (:native-type n)
+                              (interface->native-type (:interface n)))
+                base (cond-> {:name (:name n)
+                              :inputs (:inputs n)
+                              :outputs (:outputs n)
+                              :params (:params n)}
+                       (not= :midi (:category n)) (assoc :native-type native-type)
+                       (= :midi (:category n))    (assoc :category :midi-cv)
+                       (:create-args n)           (assoc :create-args (:create-args n))
+                       (:worklet-name n)          (assoc :worklet-name (:worklet-name n))
+                       (:worklet-options n)       (assoc :worklet-options (:worklet-options n))
+                       (:processor-options n)     (assoc :processor-options (:processor-options n))
+                       (:input-indices n)         (assoc :input-indices (:input-indices n))
+                       (:output-indices n)        (assoc :output-indices (:output-indices n))
+                       (:cv-outputs n)            (assoc :cv-outputs (:cv-outputs n))
+                       (:handle-inference n)      (assoc :handle-inference (:handle-inference n)))]
+            [k base]))))
 
 #?(:clj
    (defn read-webaudio-model
