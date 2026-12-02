@@ -9,7 +9,7 @@
    [lambdaisland.glogi :as log]
    [goog.object :as gobj]))
 
-(defrecord Runtime [ctx nodes aux-nodes node-types timelines node-specs worklet-base worklets-ready?])
+(defrecord Runtime [ctx nodes aux-nodes node-types node-data edges timelines node-specs worklet-base worklets-ready?])
 
 ;; ---- construction -----------------------------------------------------
 
@@ -26,6 +26,8 @@
                   :nodes (js/Map.)
                   :aux-nodes (js/Map.)
                   :node-types (js/Map.)
+                  :node-data (js/Map.)
+                  :edges (atom #{})
                   :timelines (js/Map.)
                   :node-specs node-specs
                   :worklet-base worklet-base
@@ -92,9 +94,10 @@
 
 (defn create-node!
   "Creates the Web Audio node for {:keys [id type data]} from its spec."
-  [{:keys [ctx nodes aux-nodes node-types node-specs]} {:keys [id type data]}]
+  [{:keys [ctx nodes aux-nodes node-types node-data node-specs]} {:keys [id type data]}]
   (let [spec (get node-specs type)]
     (.set node-types id type)
+    (.set node-data id (or data {}))
 
     (cond
       (= type :out)
@@ -233,14 +236,19 @@
     (when (seq calls)
       (write-automation! rt (assoc opts :program calls)))))
 
+(declare rebuild-node!)
+
 (defn set-param!
-  [{:keys [ctx nodes aux-nodes node-types node-specs] :as rt} {:keys [id param value at]}]
+  [{:keys [ctx nodes aux-nodes node-types node-data node-specs] :as rt} {:keys [id param value at]}]
   (let [node (.get nodes id)
         node-type (.get node-types id)
         processor-option? (set (:processor-options (get node-specs node-type)))
         cat-node (catalog/node node-type)]
     (when node
-      (let [param-name (name param)]
+      (let [old-data (or (.get node-data id) {})
+            new-data (assoc old-data param value)
+            param-name (name param)]
+        (.set node-data id new-data)
         (cond
           (processor-option? param)
           (.postMessage (.-port node) (clj->js {param value}))
@@ -261,7 +269,8 @@
                                  :program [[:setTargetAtTime value 0 (smoothing-tc node-type param-name)]]})
 
           (:interface cat-node)
-          (webaudio/write! ctx node cat-node param value)
+          (when (= ::webaudio/rebuild (webaudio/write! ctx node cat-node param value))
+            (rebuild-node! rt id new-data old-data))
 
           :else
           (gobj/set node param-name value))))))
@@ -324,7 +333,7 @@
       (catch js/Error _))))
 
 (defn destroy-node!
-  [{:keys [nodes aux-nodes node-types timelines node-specs]} id]
+  [{:keys [nodes aux-nodes node-types node-data edges timelines node-specs]} id]
   (when-let [node (.get nodes id)]
     (stop-and-disconnect! node)
     (.delete nodes id))
@@ -340,6 +349,8 @@
     (.delete aux-nodes id))
 
   (.delete node-types id)
+  (.delete node-data id)
+  (swap! edges (fn [es] (into #{} (remove #(or (= id (:source-id %)) (= id (:target-id %)))) es)))
   (delete-node-timelines! timelines id)
   (log/info :audio {:msg "Destroyed Node" :id id}))
 
@@ -369,8 +380,21 @@
                    (get aux effective-handle))]
     (or aux-node (.get nodes source-id))))
 
+(defn- handle->index [indices handle]
+  (when handle
+    (let [k (keyword handle)]
+      (or (get indices k)
+          (when-let [[_ n] (re-matches #"(?:in|out)-(\d+)" (name k))]
+            (js/parseInt n 10))))))
+
+(defn- edge-record [{:keys [source-id target-id source-handle target-handle]}]
+  {:source-id source-id
+   :target-id target-id
+   :source-handle source-handle
+   :target-handle target-handle})
+
 (defn connect!
-  [{:keys [nodes node-types node-specs] :as rt} {:keys [source-id target-id source-handle target-handle]}]
+  [{:keys [nodes node-types edges node-specs] :as rt} {:keys [source-id target-id source-handle target-handle] :as edge}]
   (let [src (resolve-source-node rt source-id source-handle target-handle)
         tgt (.get nodes target-id)]
 
@@ -386,10 +410,10 @@
               tgt-type (.get node-types target-id)
               src-spec (get node-specs src-type)
               tgt-spec (get node-specs tgt-type)
-              output-idx (when (and source-handle src-spec)
-                           (get (:output-indices src-spec) (keyword source-handle)))
-              input-idx (when (and target-handle tgt-spec)
-                          (get (:input-indices tgt-spec) (keyword target-handle)))]
+              output-idx (when src-spec
+                           (handle->index (:output-indices src-spec) source-handle))
+              input-idx (when tgt-spec
+                          (handle->index (:input-indices tgt-spec) target-handle))]
 
           (cond
             (instance? js/AudioParam target-param)
@@ -411,7 +435,8 @@
             (do
               (.connect src tgt)
               (log/info :audio {:msg "Connected Audio"
-                                :from source-id :to target-id :input handle-name}))))
+                                :from source-id :to target-id :input handle-name})))
+          (swap! edges conj (edge-record edge)))
 
         (catch js/Error e
           (log/error :audio {:msg "Connection Failed" :error e})))
@@ -419,22 +444,22 @@
       (log/warn :audio {:msg "Missing nodes for connection"}))))
 
 (defn disconnect!
-  [{:keys [nodes node-types node-specs] :as rt} {:keys [source-id target-id source-handle target-handle]}]
+  [{:keys [nodes node-types edges node-specs] :as rt} {:keys [source-id target-id source-handle target-handle] :as edge}]
   (let [src (resolve-source-node rt source-id source-handle target-handle)
         tgt (.get nodes target-id)]
+    (swap! edges disj (edge-record edge))
     (when (and src tgt)
       (try
         (let [tgt-type (.get node-types target-id)
               src-spec (get node-specs (.get node-types source-id))
               tgt-spec (get node-specs tgt-type)
-              output-idx (when (and source-handle src-spec)
-                           (get (:output-indices src-spec) (keyword source-handle)))
-              input-idx (when (and target-handle tgt-spec)
-                          (get (:input-indices tgt-spec) (keyword target-handle)))]
+              output-idx (when src-spec
+                           (handle->index (:output-indices src-spec) source-handle))
+              input-idx (when tgt-spec
+                          (handle->index (:input-indices tgt-spec) target-handle))]
 
           (cond
-            (and target-handle (not= target-handle "audio-in")
-                 (not (get (:input-indices tgt-spec) (keyword target-handle))))
+            (and target-handle (not= target-handle "audio-in") (nil? input-idx))
             (if-let [param (get-audio-param tgt target-handle)]
               (.disconnect src param)
               (log/warn :audio {:msg "Parameter to disconnect doesn't exist" :param target-handle}))
@@ -449,6 +474,25 @@
         (catch js/Error e
           (log/warn :audio {:msg "Disconnect warning" :exception e}))))))
 
+(defn rebuild-node!
+  "Rebuilds node `id` in place with `new-data`, reconnecting every incident edge.
+   Falls back to `fallback-data` if constructing the replacement throws."
+  ([rt id new-data] (rebuild-node! rt id new-data nil))
+  ([{:keys [node-types edges] :as rt} id new-data fallback-data]
+   (when-let [node-type (.get node-types id)]
+     (let [incident (filterv #(or (= id (:source-id %)) (= id (:target-id %))) @edges)]
+       (doseq [e incident :when (= id (:target-id e))]
+         (disconnect! rt e))
+       (destroy-node! rt id)
+       (try
+         (create-node! rt {:id id :type node-type :data new-data})
+         (catch js/Error e
+           (log/error :audio {:msg "Rebuild failed; restoring previous node" :id id :err e})
+           (when fallback-data
+             (create-node! rt {:id id :type node-type :data fallback-data}))))
+       (doseq [e incident]
+         (connect! rt e))))))
+
 ;; ---- whole-graph ops -------------------------------------------------
 
 (defn has-node? [{:keys [nodes]} id] (.has nodes id))
@@ -457,7 +501,7 @@
   "Disconnects every live node and clears bookkeeping, leaving the context
    running. Used by the OSC patch-apply protocol between full teardown and
    :audio/restore-graph rebuild."
-  [{:keys [nodes aux-nodes node-types timelines]}]
+  [{:keys [nodes aux-nodes node-types node-data edges timelines]}]
   (.forEach nodes (fn [node _id]
                     (try
                       (when (exists? (.-disconnect node)) (.disconnect node))
@@ -465,13 +509,15 @@
   (.clear nodes)
   (.clear aux-nodes)
   (.clear node-types)
+  (.clear node-data)
+  (reset! edges #{})
   (.clear timelines))
 
 (defn stop-all!
   "Stops and disconnects every live node, clears bookkeeping. Used for full
    teardown (test isolation / context close) — unlike reset-graph!, this also
    stops sources so nothing keeps playing after the context closes."
-  [{:keys [nodes aux-nodes node-types timelines]}]
+  [{:keys [nodes aux-nodes node-types node-data edges timelines]}]
   (.forEach nodes (fn [node _id]
                     (try
                       (when (exists? (.-stop node)) (.stop node))
@@ -479,7 +525,9 @@
                       (catch js/Error _))))
   (.clear nodes)
   (.clear node-types)
+  (.clear node-data)
   (.clear aux-nodes)
+  (reset! edges #{})
   (.clear timelines))
 
 (defn mount!

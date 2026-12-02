@@ -177,3 +177,31 @@
       (is (= "HRTF" (.-panningModel p)))
       (rt/set-param! r {:id "p" :param :distanceModel :value "linear"})
       (is (= "linear" (.-distanceModel p))))))
+
+(deftest constructor-only-param-change-rebuilds-node-and-preserves-edges
+  (async done
+    (let [offline (js/OfflineAudioContext. 1 4410 44100)
+          r (rt/create-runtime offline)]
+      (rt/mount! r {:nodes {"o"   {:type "osc" :data {:frequency 220}}
+                            "d"   {:type "dly" :data {:delayTime 0.01 :maxDelayTime 1}}
+                            "sp"  {:type "split" :data {:numberOfOutputs 2}}
+                            "out" {:type "out" :data {}}}
+                    :edges [{:source "o" :sourceHandle "audio-out" :target "d" :targetHandle "audio-in"}
+                            {:source "d" :sourceHandle "audio-out" :target "out" :targetHandle "audio-in"}]})
+      (let [old-dly (rt/get-node r "d")
+            old-sp  (rt/get-node r "sp")]
+        (rt/set-param! r {:id "d" :param :maxDelayTime :value 4})
+        (rt/set-param! r {:id "sp" :param :numberOfOutputs :value 4})
+        (let [new-dly (rt/get-node r "d")
+              new-sp  (rt/get-node r "sp")]
+          (is (not (identical? old-dly new-dly)))
+          (is (= 4 (.. new-dly -delayTime -maxValue)))
+          (is (not (identical? old-sp new-sp)))
+          (is (= 4 (.-numberOfOutputs new-sp)))))
+      (.then (.startRendering offline)
+             (fn [buf]
+               (let [ch   (.getChannelData buf 0)
+                     peak (areduce ch i m 0 (js/Math.max m (js/Math.abs (aget ch i))))]
+                 (is (> peak 0.01) "rebuilt delay remains connected in the audio graph")
+                 (done)))
+             (fn [e] (is false (str e)) (done))))))
