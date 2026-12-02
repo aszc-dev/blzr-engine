@@ -90,6 +90,40 @@
                   el)
     :else v))
 
+(defn resolve-media-stream
+  "Resolves a `:mediaStream` value (nil, \"default\", a deviceId string, or an
+   existing MediaStream) to a Promise of a MediaStream."
+  [v]
+  (cond
+    (and (exists? js/MediaStream) (instance? js/MediaStream v))
+    (js/Promise.resolve v)
+
+    (and (exists? js/navigator) (.-mediaDevices js/navigator))
+    (let [audio-constraint (if (and (string? v) (seq v) (not= v "default"))
+                             #js {:deviceId #js {:exact v}}
+                             true)]
+      (.getUserMedia (.-mediaDevices js/navigator) #js {:audio audio-constraint}))
+
+    :else
+    (js/Promise.reject (js/Error. "MediaDevices API not available"))))
+
+(defn list-audio-inputs
+  "Returns a Promise of `[{:id deviceId :label label}]` for available audio input devices."
+  []
+  (if (and (exists? js/navigator)
+           (.-mediaDevices js/navigator)
+           (.-enumerateDevices (.-mediaDevices js/navigator)))
+    (-> (.enumerateDevices (.-mediaDevices js/navigator))
+        (.then (fn [devices]
+                 (->> (array-seq devices)
+                      (filter #(= "audioinput" (.-kind %)))
+                      (map-indexed (fn [i d]
+                                     {:id    (.-deviceId d)
+                                      :label (let [l (.-label d)]
+                                               (if (seq l) l (str "Audio Input " (inc i))))}))
+                      vec))))
+    (js/Promise.resolve [])))
+
 (def default-resolvers
   {"Float32Array"     resolve-float32-array
    "AudioBuffer"      resolve-audio-buffer

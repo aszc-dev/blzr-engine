@@ -121,12 +121,15 @@
       (let [gain (.createGain ctx)]
         (set! (.. gain -gain -value) 1.0)
         (.set nodes id gain)
-        (-> (.. js/navigator -mediaDevices (getUserMedia #js {:audio true}))
+        (-> (webaudio/resolve-media-stream (:mediaStream data))
             (.then (fn [stream]
-                     (let [source (.createMediaStreamSource ctx stream)]
-                       (.connect source gain)
-                       (.set aux-nodes id {:stream stream :source source})
-                       (log/info :audio {:msg "Microphone active" :id id}))))
+                     (if (= gain (.get nodes id))
+                       (let [source (js/MediaStreamAudioSourceNode. ctx #js {:mediaStream stream})]
+                         (.connect source gain)
+                         (.set aux-nodes id {:stream stream :source source})
+                         (log/info :audio {:msg "Microphone active" :id id :device (:mediaStream data)}))
+                       (doseq [track (.getTracks stream)]
+                         (.stop track)))))
             (.catch (fn [err]
                       (log/error :audio {:msg "Microphone access denied" :err err}))))
         (log/info :audio {:msg "Created Mic Node (waiting for permission)" :id id}))
