@@ -3,7 +3,9 @@
    Runtime handle so tests and offline rendering can mount a graph on a
    private OfflineAudioContext without touching a live context."
   (:require
+   [blzr.engine.catalog :as catalog]
    [blzr.engine.specs :as specs]
+   [blzr.engine.webaudio :as webaudio]
    [lambdaisland.glogi :as log]
    [goog.object :as gobj]))
 
@@ -56,49 +58,34 @@
 
 ;; ---- pure node-building helpers ------------------------------------------
 
-(defn make-distortion-curve [curve-type]
-  (let [n 44100
-        curve (js/Float32Array. n)]
-    (dotimes [i n]
-      (let [x (dec (* 2 (/ i n)))]
-        (aset curve i
-              (case curve-type
-                "clean" x
-                "soft"  (js/Math.tanh (* 2 x))
-                "hard"  (js/Math.max -1 (js/Math.min 1 (* 3 x)))
-                "fuzz"  (let [sign (if (>= x 0) 1 -1)]
-                          (* sign (- 1 (js/Math.exp (* -10 (js/Math.abs x))))))
-                x))))
-    curve))
+(def make-distortion-curve webaudio/make-distortion-curve)
+(def generate-impulse-response webaudio/generate-impulse-response)
+(def make-glottal-wave webaudio/make-glottal-wave)
 
-(defn generate-impulse-response [ctx ir-type]
-  (let [[duration decay-rate] (case ir-type
-                                "hall"   [3.0 2.0]
-                                "room"   [1.0 1.5]
-                                "plate"  [2.0 3.0]
-                                "spring" [0.5 5.0]
-                                [1.0 2.0])
-        sample-rate (.-sampleRate ctx)
-        length (int (* duration sample-rate))
-        buffer (.createBuffer ctx 2 length sample-rate)]
-    (doseq [ch [0 1]]
-      (let [data (.getChannelData buffer ch)]
-        (dotimes [i length]
-          (let [t (/ i sample-rate)]
-            (aset data i (* (dec (* 2 (js/Math.random)))
-                            (js/Math.exp (- (* decay-rate (/ t duration))))))))))
-    buffer))
+(defn- smoothing-tc [node-type param-name]
+  (cond
+    (= param-name "offset") 0.015
+    (and (= node-type :osc) (= param-name "frequency")) 0.005
+    (and (= node-type :flt) (= param-name "frequency")) 0.010
+    :else 0.020))
 
-(defn make-glottal-wave
-  "Create a PeriodicWave with 1/n^2 harmonic amplitudes (-12 dB/oct glottal rolloff)."
-  [ctx]
-  (let [n 64
-        real (js/Float32Array. (inc n))
-        imag (js/Float32Array. (inc n))]
-    (dotimes [i n]
-      (let [k (inc i)]
-        (aset imag k (/ 1.0 (* k k)))))
-    (.createPeriodicWave ctx real imag)))
+(defn- create-legacy-native-node! [ctx spec data]
+  (let [factory-method-name (str "create" (or (:native-type spec) "Gain"))
+        factory-fn (aget ctx factory-method-name)]
+    (if factory-fn
+      (let [node (.apply factory-fn ctx (to-array (or (:create-args spec) [])))]
+        (when node
+          (doseq [[k v] (:params spec)
+                  :let [val (get data k (:default v))
+                        param-name (name k)]]
+            (case (:type v)
+              :audio-param (when-let [p (gobj/get node param-name)] (set! (.-value p) val))
+              (:enum :bool :number) (gobj/set node param-name val)
+              nil))
+          (when (exists? (.-start node)) (.start node))
+          node))
+      (do (log/error :audio {:msg "Unknown WebAudio factory" :method factory-method-name})
+          nil))))
 
 ;; ---- node lifecycle -------------------------------------------------------
 
@@ -162,55 +149,15 @@
         (catch js/Error e
           (log/error :audio {:msg "Worklet create failed" :err e})))
 
+      (and spec (:interface (catalog/node type)))
+      (let [node (webaudio/create! ctx (catalog/node type) data)]
+        (.set nodes id node)
+        (log/info :audio {:msg "Created Generic Node" :type type}))
+
       spec
-      (let [factory-method-name (str "create" (or (:native-type spec) "Gain"))
-            factory-fn (aget ctx factory-method-name)]
-
-        (if factory-fn
-          (let [args (or (:create-args spec) [])
-                node (.apply factory-fn ctx (to-array args))
-                special-params (cond
-                                 (= type :dist) #{:curve}
-                                 (= type :reverb) #{:ir}
-                                 (and (= type :osc) (= (get data :type) "glottal")) #{:type}
-                                 :else #{})]
-            (when node
-              (doseq [[k v] (:params spec)
-                      :when (not (contains? special-params k))]
-                (let [val (get data k (:default v))
-                      param-name (name k)]
-                  (case (:type v)
-                    :audio-param
-                    (when-let [audio-param (gobj/get node param-name)] (set! (.-value audio-param) val))
-
-                    :enum
-                    (gobj/set node param-name val)
-
-                    :bool
-                    (gobj/set node param-name val)
-
-                    :number
-                    (gobj/set node param-name val)
-
-                    nil)))
-
-              (when (= type :dist)
-                (let [curve-type (get data :curve "soft")]
-                  (set! (.-curve node) (make-distortion-curve curve-type))))
-
-              (when (= type :reverb)
-                (let [ir-type (get data :ir "room")]
-                  (set! (.-buffer node) (generate-impulse-response ctx ir-type))))
-
-              (when (and (= type :osc) (= (get data :type) "glottal"))
-                (.setPeriodicWave node (make-glottal-wave ctx)))
-
-              (when (exists? (.-start node)) (.start node))
-
-              (.set nodes id node)
-              (log/info :audio {:msg "Created Generic Node" :type type})))
-
-          (log/error :audio {:msg "Unknown WebAudio factory" :method factory-method-name})))
+      (when-let [node (create-legacy-native-node! ctx spec data)]
+        (.set nodes id node)
+        (log/info :audio {:msg "Created Generic Node" :type type}))
 
       :else
       (log/error :audio {:msg "No spec found for node type" :type type}))))
@@ -224,21 +171,11 @@
   [{:keys [ctx nodes aux-nodes node-types node-specs]} {:keys [id param value]}]
   (let [node (.get nodes id)
         node-type (.get node-types id)
-        processor-option? (set (:processor-options (get node-specs node-type)))]
+        processor-option? (set (:processor-options (get node-specs node-type)))
+        cat-node (catalog/node node-type)]
     (when node
       (let [param-name (name param)]
         (cond
-          (and (= node-type :dist) (= param :curve))
-          (set! (.-curve node) (make-distortion-curve value))
-
-          (and (= node-type :reverb) (= param :ir))
-          (set! (.-buffer node) (generate-impulse-response ctx value))
-
-          (and (= node-type :reverb) (= param :normalize))
-          (do (set! (.-normalize node) value)
-              ;; ConvolverNode applies normalize only when buffer is assigned.
-              (set! (.-buffer node) (.-buffer node)))
-
           (processor-option? param)
           (.postMessage (.-port node) (clj->js {param value}))
 
@@ -251,30 +188,20 @@
                 :loop         (set! (.-loop source) value)
                 nil)))
 
-          (and (= node-type :osc) (= param :type) (= value "glottal"))
-          (.setPeriodicWave node (make-glottal-wave ctx))
-
-          (and (= node-type :osc) (= param :type) (not= value "glottal"))
-          (gobj/set node "type" value)
+          (:interface cat-node)
+          (webaudio/write! ctx node cat-node param value
+                           {:smooth-tc (smoothing-tc node-type param-name)})
 
           :else
           (let [prop (gobj/get node param-name)
                 worklet-param (when (exists? (.-parameters node))
                                 (.get (.-parameters node) param-name))]
-            (cond
-              (or (instance? js/AudioParam prop)
-                  (instance? js/AudioParam worklet-param))
+            (if (or (instance? js/AudioParam prop)
+                    (instance? js/AudioParam worklet-param))
               (let [p (or prop worklet-param)
-                    now (.-currentTime ctx)
-                    tc (cond
-                         (= param-name "offset") 0.015
-                         (and (= node-type :osc) (= param-name "frequency")) 0.005
-                         (and (= node-type :flt) (= param-name "frequency")) 0.010
-                         :else 0.020)]
+                    now (.-currentTime ctx)]
                 (.cancelScheduledValues p now)
-                (.setTargetAtTime p value now tc))
-
-              :else
+                (.setTargetAtTime p value now (smoothing-tc node-type param-name)))
               (gobj/set node param-name value))))))))
 
 (defn schedule-param-ramp!
