@@ -1,5 +1,9 @@
-{:tasks
- {test:jvm     {:doc  "Run the .cljc tests on the JVM (kaocha)"
+{:paths ["bb"]
+ :tasks
+ {webaudio:extract {:doc      "Regenerate resources/blzr/engine/webaudio.edn from the pinned spec and BCD"
+                    :requires ([webaudio])
+                    :task     (webaudio/-main)}
+  test:jvm     {:doc  "Run the .cljc tests on the JVM (kaocha)"
                 :task (shell "clojure" "-M:test" "-m" "kaocha.runner" "jvm")}
   test:browser {:doc  "Run the ClojureScript tests in headless Chrome (Karma)"
                 :task (shell "npm" "run" "test:browser")}

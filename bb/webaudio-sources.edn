@@ -1,0 +1,6 @@
+;; Pinned inputs of `bb webaudio:extract`. Bump a pin, run the task, review the
+;; diff of resources/blzr/engine/webaudio.edn.
+{:spec {:repo "https://github.com/WebAudio/web-audio-api"
+        :sha  "42e974ad6a627b8791e75e876dd00a181929ab7f"}
+ :bcd  {:package "@mdn/browser-compat-data"
+        :version "8.1.11"}}
