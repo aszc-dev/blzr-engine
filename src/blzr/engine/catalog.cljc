@@ -59,7 +59,7 @@
          :category :effect
          :capability "Delays the incoming signal in time for echo, slapback, rhythmic repeats, and feedback networks."
          :create-args [5.0]
-         :members {:delayTime    {:label "Time (s)" :default 0.3 :max 5.0}
+         :members {:delayTime    {:label "Time (s)" :default 0.3}
                    :maxDelayTime {:default 5.0 :min 0.01 :max 10.0}}}
 
    :comp {:interface "DynamicsCompressorNode"
@@ -102,9 +102,10 @@
             :name "Reverb"
             :category :effect
             :capability "Applies convolution reverb using generated impulse responses."
-            :members {:normalize {:label "Normalize" :default true}
-                      :buffer    {:label "Impulse Response" :as :ir
-                                  :presets ["hall" "room" "plate" "spring"] :default "room"}}}
+            :members {:normalize            {:label "Normalize" :default true}
+                      :disableNormalization {:hidden? true}
+                      :buffer               {:label "Impulse Response" :as :ir
+                                             :presets ["hall" "room" "plate" "spring"] :default "room"}}}
 
    :sampler {:interface "AudioBufferSourceNode"
              :name "Sampler"
@@ -128,7 +129,7 @@
            :create-args [2]
            :outputs [:left :right]
            :output-indices {:left 0 :right 1}
-           :members {:numberOfOutputs {:default 2 :min 1 :max 32}}}
+           :members {:numberOfOutputs {:default 2 :min 1 :max 32 :step 1}}}
 
    :merge {:interface "ChannelMergerNode"
            :name "Ch. Merger"
@@ -137,7 +138,7 @@
            :create-args [2]
            :inputs [:left :right]
            :input-indices {:left 0 :right 1}
-           :members {:numberOfInputs {:default 2 :min 1 :max 32}}}
+           :members {:numberOfInputs {:default 2 :min 1 :max 32 :step 1}}}
 
    :out {:interface "AudioDestinationNode"
          :name "Output"
@@ -362,7 +363,9 @@
 (def ^:private settable-widgets #{:param :enum :bool :number :object})
 
 (defn- settable-members [node]
-  (filterv #(contains? settable-widgets (:widget %)) (:members node)))
+  (filterv #(and (contains? settable-widgets (:widget %))
+                 (not (:hidden? %)))
+           (:members node)))
 
 (defn- order-non-params [members face-order]
   (if-not (seq face-order)
