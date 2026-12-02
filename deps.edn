@@ -5,7 +5,7 @@
         metosin/malli              {:mvn/version "0.20.0"}}
 
  :aliases
- {:test {:extra-paths ["test-jvm"]
+ {:test {:extra-paths ["test-jvm" "test"]
          :extra-deps  {lambdaisland/kaocha    {:mvn/version "1.91.1392"}
                        org.clojure/test.check {:mvn/version "1.1.1"}}}
 
