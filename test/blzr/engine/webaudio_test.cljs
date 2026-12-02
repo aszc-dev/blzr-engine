@@ -6,7 +6,10 @@
             [cljs.test :refer [deftest is testing async]]
             [clojure.test.check.generators :as gen]))
 
-(def ^:private offline-unconstructible #{"MediaStreamAudioSourceNode"})
+(def ^:private offline-unconstructible
+  #{"MediaStreamAudioSourceNode"
+    "MediaElementAudioSourceNode"
+    "MediaStreamAudioDestinationNode"})
 
 (defn- close-f32? [want got]
   (<= (js/Math.abs (- want got)) (* 1e-5 (js/Math.max 1 (js/Math.abs want)))))
@@ -25,12 +28,14 @@
     [true false]
 
     :number
-    (case name
-      :fftSize               [32 256 2048 32768]
-      :minDecibels           [-120 -80 -40]
-      :maxDecibels           [-50 -20 0]
-      :smoothingTimeConstant [0.0 0.5 0.99]
-      [0.0 0.5 2.0])
+    (cond
+      (= name :fftSize)               [32 256 2048 32768]
+      (= name :minDecibels)           [-120 -80 -40]
+      (= name :maxDecibels)           [-50 -20 0]
+      (= name :smoothingTimeConstant) [0.0 0.5 0.99]
+      (and (number? min) (number? max))
+      (gen/sample (gen/double* {:min min :max max :NaN? false :infinite? false}) 4)
+      :else [0.0 0.5 2.0])
 
     :object
     (seq presets)
@@ -111,15 +116,24 @@
 
 (deftest iir-filter-constructs-and-validates-coefficients
   (let [ctx  (js/OfflineAudioContext. 1 128 48000)
-        spec {:interface "IIRFilterNode"
-              :members [{:name :feedforward :widget :object :type "sequence<double>" :construct? true}
-                        {:name :feedback :widget :object :type "sequence<double>" :construct? true}]}
+        spec (catalog/node :iir)
         node (wa/create! ctx spec {:feedforward [0.5 0.5] :feedback [1.0 -0.2]})]
     (is (instance? js/IIRFilterNode node))
     (is (thrown-with-msg? js/Error #"feedback\[0\]"
                           (wa/create! ctx spec {:feedforward [1.0] :feedback [0.0 1.0]})))
     (is (thrown-with-msg? js/Error #"1\.\.20"
                           (wa/create! ctx spec {:feedforward (repeat 21 0.1) :feedback [1.0]})))))
+
+(deftest media-and-stream-out-construct-on-live-audio-context
+  (let [ctx (js/AudioContext.)]
+    (try
+      (let [media-node  (wa/create! ctx (catalog/node :media) {:mediaElement "data:audio/wav;base64,"})
+            stream-node (wa/create! ctx (catalog/node :stream-out) {})]
+        (is (instance? js/MediaElementAudioSourceNode media-node))
+        (is (instance? js/MediaStreamAudioDestinationNode stream-node))
+        (is (instance? js/MediaStream (.-stream stream-node))))
+      (finally
+        (.close ctx)))))
 
 (deftest symbolic-bounds-resolve-against-context-and-data
   (let [ctx (js/OfflineAudioContext. 1 128 48000)

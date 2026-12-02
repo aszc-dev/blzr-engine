@@ -143,7 +143,45 @@
          :name "Output"
          :category :output
          :capability "Final audio destination routing signal to the speakers."
-         :outputs []}})
+         :outputs []}
+
+   :pan3d {:interface "PannerNode"
+           :name "3D Panner"
+           :category :effect
+           :capability "Spatializes audio in 3D space with equal-power or HRTF panning, distance attenuation, and directional cones."
+           :face [:panningModel :distanceModel :refDistance :rolloffFactor]
+           :members {:positionX      {:label "Pos X" :min -10 :max 10}
+                     :positionY      {:label "Pos Y" :min -10 :max 10}
+                     :positionZ      {:label "Pos Z" :min -10 :max 10}
+                     :orientationX   {:label "Dir X" :min -1 :max 1}
+                     :orientationY   {:label "Dir Y" :min -1 :max 1}
+                     :orientationZ   {:label "Dir Z" :min -1 :max 1}
+                     :panningModel   {:label "Model"}
+                     :distanceModel  {:label "Distance"}
+                     :refDistance    {:label "Ref Dist" :min 0.01 :max 100}
+                     :maxDistance    {:label "Max Dist" :min 0.01 :max 10000}
+                     :rolloffFactor  {:label "Rolloff" :min 0 :max 10}
+                     :coneInnerAngle {:label "Cone In" :min 0 :max 360}
+                     :coneOuterAngle {:label "Cone Out" :min 0 :max 360}
+                     :coneOuterGain  {:label "Cone Gain" :min 0 :max 1}}}
+
+   :iir {:interface "IIRFilterNode"
+         :name "IIR Filter"
+         :category :effect
+         :capability "Applies a general infinite impulse response filter defined by feedforward and feedback coefficients."
+         :members {:feedforward {:label "Feedforward" :default [1.0]}
+                   :feedback    {:label "Feedback" :default [1.0]}}}
+
+   :media {:interface "MediaElementAudioSourceNode"
+           :name "Media Element"
+           :category :source
+           :capability "Streams audio from an HTML media element or audio URL into the graph."
+           :members {:mediaElement {:label "Audio URL"}}}
+
+   :stream-out {:interface "MediaStreamAudioDestinationNode"
+                :name "Stream Out"
+                :category :output
+                :capability "Routes audio into a MediaStream for recording or WebRTC output."}})
 
 (defn- midi-spec->custom [spec capability]
   {:name (:name spec)

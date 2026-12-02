@@ -3,8 +3,9 @@
             [blzr.engine.specs :as specs]
             [clojure.test :refer [deftest is testing]]))
 
-(deftest catalog-covers-every-engine-node-and-out
-  (let [expected (conj (set (keys specs/node-specs)) :out)]
+(deftest catalog-covers-every-engine-node-and-spec-era-additions
+  (let [expected (into (set (keys specs/node-specs))
+                       [:out :pan3d :iir :media :stream-out])]
     (is (= expected (set (keys catalog/nodes))))))
 
 (deftest every-catalog-node-is-well-formed
@@ -119,7 +120,7 @@
 
 (deftest legacy-node-specs-matches-existing-specs-surface
   (let [legacy (catalog/legacy-node-specs catalog/nodes)]
-    (is (= (set (keys specs/node-specs)) (set (keys legacy))))
+    (is (every? #(contains? legacy %) (keys specs/node-specs)))
     (doseq [[k orig] specs/node-specs
             :let [derived (get legacy k)]]
       (testing (name k)
@@ -128,6 +129,17 @@
         (is (= (:inputs orig) (:inputs derived)))
         (is (= (:outputs orig) (:outputs derived)))
         (is (= (set (keys (:params orig))) (set (keys (:params derived)))))))))
+
+(deftest pan3d-face-holds-six-params-and-four-settings-with-four-inside
+  (let [pan3d  (catalog/node :pan3d)
+        rows   (catalog/face pan3d)
+        hidden (catalog/inside pan3d)]
+    (is (= 10 (count rows)))
+    (is (= 6 (count (filter #(= :param (:widget %)) rows))))
+    (is (= [:panningModel :distanceModel :refDistance :rolloffFactor]
+           (mapv :name (drop 6 rows))))
+    (is (= [:maxDistance :coneInnerAngle :coneOuterAngle :coneOuterGain]
+           (mapv :name hidden)))))
 
 #?(:clj
    (deftest face-overflow-and-custom-order-on-panner-and-validation

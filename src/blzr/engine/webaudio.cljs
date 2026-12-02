@@ -82,11 +82,20 @@
     (clj->js (mapv double v))
     v))
 
+(defn- resolve-media-element [v _ctx]
+  (cond
+    (and (exists? js/HTMLMediaElement) (instance? js/HTMLMediaElement v)) v
+    (string? v) (let [el (js/Audio. v)]
+                  (set! (.-crossOrigin el) "anonymous")
+                  el)
+    :else v))
+
 (def default-resolvers
   {"Float32Array"     resolve-float32-array
    "AudioBuffer"      resolve-audio-buffer
    "PeriodicWave"     resolve-periodic-wave
-   "sequence<double>" resolve-double-seq})
+   "sequence<double>" resolve-double-seq
+   "HTMLMediaElement" resolve-media-element})
 
 (defn resolve-value
   "Resolves a high-level value `v` to a Web Audio object using `resolvers` keyed
