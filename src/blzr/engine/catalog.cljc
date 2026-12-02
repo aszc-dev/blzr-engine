@@ -532,6 +532,9 @@
   #?(:clj  (derive-catalog (read-webaudio-model) web-audio-overrides custom-nodes)
      :cljs (compiled-catalog)))
 
+(def node-specs
+  (legacy-node-specs nodes))
+
 (defn node
   "Returns the catalog entry for `node-key`, or nil."
   [node-key]

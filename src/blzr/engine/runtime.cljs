@@ -5,7 +5,6 @@
   (:require
    [blzr.engine.automation :as automation]
    [blzr.engine.catalog :as catalog]
-   [blzr.engine.specs :as specs]
    [blzr.engine.webaudio :as webaudio]
    [lambdaisland.glogi :as log]
    [goog.object :as gobj]))
@@ -18,11 +17,11 @@
   "Build a Runtime around an existing context (online, offline, or nil for a
    caller that creates the context lazily and assoc's it as :ctx).
    `:worklet-base` is the URL prefix the worklet modules are served under;
-   `:node-specs` is the node-type registry, blzr.engine.specs/node-specs by
+   `:node-specs` is the node-type registry, blzr.engine.catalog/node-specs by
    default."
   ([ctx] (create-runtime ctx {}))
   ([ctx {:keys [worklet-base node-specs]
-         :or {worklet-base "/worklets/" node-specs specs/node-specs}}]
+         :or {worklet-base "/worklets/" node-specs catalog/node-specs}}]
    (map->Runtime {:ctx ctx
                   :nodes (js/Map.)
                   :aux-nodes (js/Map.)

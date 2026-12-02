@@ -1,11 +1,12 @@
 (ns blzr.engine.catalog-test
   (:require [blzr.engine.catalog :as catalog]
-            [blzr.engine.specs :as specs]
             [clojure.test :refer [deftest is testing]]))
 
 (deftest catalog-covers-every-engine-node-and-spec-era-additions
-  (let [expected (into (set (keys specs/node-specs))
-                       [:out :pan3d :iir :media :stream-out])]
+  (let [expected #{:osc :const :noise :sampler :mic :media
+                   :flt :amp :dly :dist :reverb :comp :panner :pan3d :iir
+                   :mul :add :env :granular :split :merge :scope
+                   :midi :midi-cc :out :stream-out}]
     (is (= expected (set (keys catalog/nodes))))))
 
 (deftest every-catalog-node-is-well-formed
@@ -118,17 +119,18 @@
     (is (true? (:bank? (first g32))))
     (is (= 32 (:count (first g32))))))
 
-(deftest legacy-node-specs-matches-existing-specs-surface
-  (let [legacy (catalog/legacy-node-specs catalog/nodes)]
-    (is (every? #(contains? legacy %) (keys specs/node-specs)))
-    (doseq [[k orig] specs/node-specs
-            :let [derived (get legacy k)]]
+(deftest node-specs-projects-every-non-out-catalog-node
+  (let [specs catalog/node-specs]
+    (is (not (contains? specs :out)))
+    (is (= (disj (set (keys catalog/nodes)) :out) (set (keys specs))))
+    (doseq [[k n] catalog/nodes
+            :when (not= k :out)
+            :let [derived (get specs k)]]
       (testing (name k)
-        (is (= (:name orig) (:name derived)))
-        (is (= (:native-type orig) (:native-type derived)))
-        (is (= (:inputs orig) (:inputs derived)))
-        (is (= (:outputs orig) (:outputs derived)))
-        (is (= (set (keys (:params orig))) (set (keys (:params derived)))))))))
+        (is (= (:name n) (:name derived)))
+        (is (= (:inputs n) (:inputs derived)))
+        (is (= (:outputs n) (:outputs derived)))
+        (is (= (set (keys (:params n))) (set (keys (:params derived)))))))))
 
 (deftest pan3d-face-holds-six-params-and-four-settings-with-four-inside
   (let [pan3d  (catalog/node :pan3d)

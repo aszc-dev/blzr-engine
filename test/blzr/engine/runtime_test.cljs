@@ -1,8 +1,8 @@
 (ns blzr.engine.runtime-test
   "Mounts flows on private OfflineAudioContexts and checks what they render."
   (:require [cljs.test :refer [deftest is async testing]]
-            [blzr.engine.runtime :as rt]
-            [blzr.engine.specs :as specs]))
+            [blzr.engine.catalog :as catalog]
+            [blzr.engine.runtime :as rt]))
 
 (def sine->out
   {:nodes {"o" {:type "osc" :data {:frequency 220 :type "sine"}}
@@ -32,7 +32,7 @@
 
 (deftest a-runtime-mounts-node-types-from-its-own-specs
   (let [r (rt/create-runtime (js/OfflineAudioContext. 1 128 44100)
-                             {:node-specs (assoc specs/node-specs
+                             {:node-specs (assoc catalog/node-specs
                                                  :half {:native-type "Gain"
                                                         :inputs [:audio-in]
                                                         :outputs [:audio-out]
@@ -52,7 +52,7 @@
     (let [offline (js/OfflineAudioContext. 1 128 44100)
           url (js/URL.createObjectURL (js/Blob. #js [dc-processor-source] #js {:type "application/javascript"}))
           r (rt/create-runtime offline
-                               {:node-specs (assoc specs/node-specs
+                               {:node-specs (assoc catalog/node-specs
                                                    :dc {:worklet-name "dc-test-processor"
                                                         :worklet-options {:numberOfInputs 0}
                                                         :inputs []
@@ -80,7 +80,7 @@
     (let [offline (js/OfflineAudioContext. 2 128 44100)
           url (js/URL.createObjectURL (js/Blob. #js [level-processor-source] #js {:type "application/javascript"}))
           r (rt/create-runtime offline
-                               {:node-specs (assoc specs/node-specs
+                               {:node-specs (assoc catalog/node-specs
                                                    :level {:worklet-name "level-test-processor"
                                                            :worklet-options {:numberOfInputs 0}
                                                            :processor-options [:level]
@@ -126,7 +126,7 @@
   ;; A WaveShaper curve maps [-1, 1] onto [-1, 1]. Leaving that range is a
   ;; gain blow-up; breaking odd symmetry flips the polarity of one half-wave
   ;; and adds DC. Sample i sits at x = 2i/n - 1, so sample n-i sits at -x.
-  (doseq [curve-type (get-in specs/node-specs [:dist :params :curve :options])]
+  (doseq [curve-type (get-in catalog/node-specs [:dist :params :curve :options])]
     (testing curve-type
       (let [curve (rt/make-distortion-curve curve-type)
             n     (.-length curve)]
@@ -164,3 +164,16 @@
                  (is (> (/ raw-after-change normalized) 5) "set-param! :normalize takes effect")
                  (done)))
         (.catch (fn [e] (is false (str e)) (done))))))
+
+(deftest default-runtime-creates-catalog-nodes-pan3d-and-iir
+  (let [r (rt/create-runtime (js/OfflineAudioContext. 2 128 44100))]
+    (rt/create-node! r {:id "p" :type :pan3d :data {:positionX 2 :panningModel "HRTF"}})
+    (rt/create-node! r {:id "i" :type :iir :data {}})
+    (let [p (rt/get-node r "p")
+          i (rt/get-node r "i")]
+      (is (instance? js/PannerNode p))
+      (is (instance? js/IIRFilterNode i))
+      (is (= 2 (.. p -positionX -value)))
+      (is (= "HRTF" (.-panningModel p)))
+      (rt/set-param! r {:id "p" :param :distanceModel :value "linear"})
+      (is (= "linear" (.-distanceModel p))))))

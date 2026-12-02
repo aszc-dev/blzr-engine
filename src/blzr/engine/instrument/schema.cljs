@@ -5,7 +5,7 @@
    view from these schemas.
 
    :instrument/graph is the runtime's flow EDN verbatim — node shapes
-   are not redefined here; see blzr.engine.specs/node-specs for the registry."
+   are not redefined here; see blzr.engine.catalog/node-specs for the registry."
   (:require [malli.core :as m]
             [malli.error :as me]
             [malli.json-schema :as mjs]))
