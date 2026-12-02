@@ -6,7 +6,7 @@
   (:require [blzr.engine.automation :as a]
             #?(:clj [clojure.edn :as edn])
             #?(:clj [clojure.java.io :as io])
-            [clojure.test :refer [deftest is testing #?(:cljs async)]]
+            [clojure.test :refer [deftest is #?(:cljs async)]]
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]))
@@ -50,7 +50,7 @@
 ;; ---- properties of the mirror ------------------------------------------------------
 
 (def write-is-continuous
-  (prop/for-all [{:keys [v0 on t1 t2] :as c} gen-case]
+  (prop/for-all [{:keys [v0 on t1 t2]} gen-case]
     (let [tl (:timeline (a/write (a/timeline v0) t1 (a/shift t1 on)))]
       (close? (a/value-at tl t2)
               (a/value-at (:timeline (a/write tl t2 [])) t2)))))
@@ -100,6 +100,8 @@
       (is (< (a/value-at released 1.3) 0.5) "then releases"))))
 
 (deftest the-rules-name-what-the-browser-throws-for
+  (is (= :unknown-method (a/call-error [:bogus 1 2])))
+  (is (= :arity (a/call-error [:setValueAtTime 1])))
   (is (= :exponential-to-zero (a/call-error [:exponentialRampToValueAtTime 0 1])))
   (is (= :negative-time (a/call-error [:setValueAtTime 1 -1])))
   (is (= :negative-time-constant (a/call-error [:setTargetAtTime 1 0 -1])))
@@ -108,6 +110,35 @@
   (is (= :event-inside-curve (a/program-error [[:setValueCurveAtTime [0 1] 0 1] [:setValueAtTime 1 0.5]])))
   (is (= :unsorted (a/program-error [[:setValueAtTime 1 1] [:setValueAtTime 0 0.5]])))
   (is (nil? (a/program-error [[:setValueAtTime 0 0] [:linearRampToValueAtTime 1 0.5]]))))
+
+(deftest prune-preserves-value-after-target-and-curve
+  (let [tl-target (:timeline (a/write (a/timeline 0) 0
+                                      [[:setValueAtTime 0 0.05]
+                                       [:setTargetAtTime 10 0.1 0.05]
+                                       [:setTargetAtTime 0 0.3 0.1]
+                                       [:setTargetAtTime 5 0.35 0.1]]))
+        tl-curve  (:timeline (a/write (a/timeline 0) 0
+                                      [[:setValueAtTime 0 0.05]
+                                       [:setValueCurveAtTime [0 1] 0.1 0.2]
+                                       [:setTargetAtTime 2 0.31 0.1]
+                                       [:setTargetAtTime 3 0.35 0.1]]))]
+    (is (close? (a/value-at tl-target 0.4) (a/value-at (a/prune tl-target 0.36) 0.4)))
+    (is (close? (a/value-at tl-curve 0.4) (a/value-at (a/prune tl-curve 0.36) 0.4)))))
+
+(deftest emulated-hold-keeps-ramps-at-tc-and-cancels-running-curves
+  (let [tl-ramp (:timeline (a/write (a/timeline 0) 0 [[:linearRampToValueAtTime 1 0.5]]))
+        w-ramp  (a/write tl-ramp 0.5 [[:setTargetAtTime 0 0.5 0.1]] {:cancel-and-hold? false})
+        tl-curve (:timeline (a/write (a/timeline 0) 0 [[:setValueCurveAtTime [0 1] 0.1 0.2]]))
+        w-curve  (a/write tl-curve 0.2 [[:setTargetAtTime 0 0.2 0.1]] {:cancel-and-hold? false})]
+    (is (= [[:cancelScheduledValues 0.5]
+            [:linearRampToValueAtTime 1 0.5]
+            [:setValueAtTime 1 0.5]
+            [:setTargetAtTime 0 0.5 0.1]]
+           (:calls w-ramp)))
+    (is (= [[:cancelScheduledValues 0.1]
+            [:setValueAtTime 0.5 0.2]
+            [:setTargetAtTime 0 0.2 0.1]]
+           (:calls w-curve)))))
 
 #?(:clj
    (deftest the-vocabulary-is-the-idl
@@ -144,9 +175,10 @@
 
      (def tolerance
        "Relative error allowed between Chrome's float32 rendering and the double
-        mirror. Float noise measures ~1e-4 (setTarget is computed recursively);
-        every semantic mismatch found so far measured 3e-3 or more."
-       5e-4)
+        mirror. Recursive setTargetAtTime plus fractional-sample startTime
+        quantization reaches ~1e-3 on short time constants; every semantic
+        mismatch found so far measured 3e-3 or more."
+       2e-3)
 
      (deftest the-browser-renders-what-the-mirror-says
        (async done

@@ -44,7 +44,7 @@
    `time->sec` maps a program time to a seconds offset; identity by default."
   ([t0 program] (shift t0 identity program))
   ([t0 time->sec program]
-   (mapv (fn [[m & args :as call]]
+   (mapv (fn [[m & args]]
            (let [i (time-arg m)]
              (into [m] (map-indexed (fn [j a]
                                       (cond (= j i) (+ t0 (time->sec a))
@@ -60,16 +60,18 @@
 (defn call-error
   "nil, or the spec's reason a single call would throw."
   [[m & args :as call]]
-  (let [t (call-time call)]
-    (cond
-      (not (contains? idl-methods m))                       :unknown-method
-      (not= (count args) (count (idl-methods m)))           :arity
-      (not (finite? t))                                 :non-finite-time
-      (neg? t)                                          :negative-time
-      (and (= m :exponentialRampToValueAtTime) (zero? (first args))) :exponential-to-zero
-      (and (= m :setTargetAtTime) (neg? (nth args 2)))  :negative-time-constant
-      (and (= m :setValueCurveAtTime) (< (count (first args)) 2)) :curve-too-short
-      (and (= m :setValueCurveAtTime) (not (pos? (nth args 2)))) :curve-duration)))
+  (cond
+    (not (contains? idl-methods m))             :unknown-method
+    (not= (count args) (count (idl-methods m))) :arity
+    :else
+    (let [t (call-time call)]
+      (cond
+        (not (finite? t))                                              :non-finite-time
+        (neg? t)                                                       :negative-time
+        (and (= m :exponentialRampToValueAtTime) (zero? (first args))) :exponential-to-zero
+        (and (= m :setTargetAtTime) (neg? (nth args 2)))               :negative-time-constant
+        (and (= m :setValueCurveAtTime) (< (count (first args)) 2))    :curve-too-short
+        (and (= m :setValueCurveAtTime) (not (pos? (nth args 2))))     :curve-duration))))
 
 (defn program-error
   "nil for a program in canonical form whose calls the browser accepts: no
@@ -185,7 +187,8 @@
         ;; The spec's step order (ramp first) assumes the ramp is the active
         ;; automation; this keeps that meaning.
         curve-running? (and (= :setValueCurveAtTime (:type e1))
-                            (<= tc (or (:hold-at e1) (+ (:time e1) (:duration e1)))))
+                            (< tc (or (:hold-at e1) (+ (:time e1) (:duration e1)))))
+        ramps-at-tc (filterv #(and (ramp? %) (= (:time %) tc)) kept)
         [evs case*]
         (cond
           (and (ramp? e2) (not curve-running?))
@@ -198,7 +201,12 @@
           [(conj (pop kept) (assoc e1 :hold-at tc)) :curve]
 
           :else [kept :none])]
-    {:timeline (assoc tl :events evs) :case case* :value v :ramp e2}))
+    {:timeline (assoc tl :events evs)
+     :case case*
+     :value v
+     :ramp e2
+     :curve (when curve-running? e1)
+     :ramps-at-tc ramps-at-tc}))
 
 (defn- hold-calls
   "The calls that make a real AudioParam match `hold`. With
@@ -206,11 +214,16 @@
    spec's rewrite done by hand: cancel, then re-add a ramp ending at tc when
    one was cut. Exact except for a curve cut mid-way, which the cancel removes
    whole; at the current time that only affects audio not yet rendered."
-  [{:keys [case value ramp]} tc cancel-and-hold?]
+  [{:keys [case value ramp curve ramps-at-tc]} tc cancel-and-hold?]
   (if cancel-and-hold?
     [[:cancelAndHoldAtTime tc]]
-    (cond-> [[:cancelScheduledValues tc]]
-      (= case :ramp) (conj [(:type ramp) value tc]))))
+    (cond
+      (= case :curve)  [[:cancelScheduledValues (:time curve)]]
+      (seq ramps-at-tc) (into [[:cancelScheduledValues tc]]
+                              (map (fn [r] [(:type r) (:value r) tc]))
+                              ramps-at-tc)
+      (= case :ramp)   [[:cancelScheduledValues tc] [(:type ramp) value tc]]
+      :else            [[:cancelScheduledValues tc]])))
 
 (defn- end-of [{:keys [type time duration hold-at]}]
   (if (= type :setValueCurveAtTime) (or hold-at (+ time duration)) time))
@@ -267,7 +280,8 @@
         keep-from (max 0 (- past 2))]
     (if (zero? keep-from)
       tl
-      (let [v (value-at tl (:time (nth events (dec keep-from))))]
+      (let [v (value-at (assoc tl :events (subvec events 0 keep-from))
+                        (:time (nth events keep-from)))]
         (assoc tl :value v :events (subvec events keep-from))))))
 
 ;; ---- envelopes are program templates ---------------------------------------------
