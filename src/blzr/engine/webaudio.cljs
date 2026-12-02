@@ -201,7 +201,8 @@
              js-opts (js-obj)
              _ (doseq [[k v] opts] (gobj/set js-opts k v))
              node (js/Reflect.construct ctor #js [ctx js-opts])]
-         (when (contains? scheduled-interfaces interface)
+         (when (or (contains? scheduled-interfaces interface)
+                   (and (= interface "AudioBufferSourceNode") (some? (.-buffer node))))
            (.start node))
          node)))))
 
@@ -231,6 +232,9 @@
 
          (and (= interface "OscillatorNode") (= name :periodicWave))
          (.setPeriodicWave node (resolve-value "PeriodicWave" value ctx resolvers))
+
+         (and (= interface "AudioBufferSourceNode") (= name :buffer))
+         ::rebuild
 
          construct?
          ::rebuild

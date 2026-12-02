@@ -117,12 +117,6 @@
           (.set aux-nodes id (into {} (map (fn [k] [k (make-cs)]) aux-outs))))
         (log/info :audio {:msg "Created MIDI CV Node" :id id :type type}))
 
-      (= type :sampler)
-      (let [gain (.createGain ctx)]
-        (set! (.. gain -gain -value) 1.0)
-        (.set nodes id gain)
-        (log/info :audio {:msg "Created Sampler (GainNode wrapper)" :id id}))
-
       (= type :mic)
       (let [gain (.createGain ctx)]
         (set! (.. gain -gain -value) 1.0)
@@ -253,15 +247,6 @@
           (processor-option? param)
           (.postMessage (.-port node) (clj->js {param value}))
 
-          (and (= node-type :sampler) (case param (:detune :loop :playbackRate) param nil))
-          (when-let [aux (.get aux-nodes id)]
-            (when-let [source (:source aux)]
-              (case param
-                :playbackRate (set! (.. source -playbackRate -value) value)
-                :detune       (set! (.. source -detune -value) value)
-                :loop         (set! (.-loop source) value)
-                nil)))
-
           (get-audio-param node param-name)
           (write-automation! rt {:id id
                                  :param param
@@ -287,43 +272,25 @@
       (write-automation! rt {:id id :param param :at t0 :program program}))))
 
 (defn load-sample!
-  [{:keys [ctx nodes aux-nodes]} {:keys [id file]}]
-  (let [gain-node (.get nodes id)
-        reader (js/FileReader.)]
+  [{:keys [ctx node-data] :as rt} {:keys [id file]}]
+  (let [reader (js/FileReader.)]
     (set! (.-onload reader)
           (fn [e]
             (-> (.decodeAudioData ctx (.. e -target -result))
                 (.then (fn [buffer]
-                         (when-let [old-aux (.get aux-nodes id)]
-                           (when-let [old-src (:source old-aux)]
-                             (try (.stop old-src) (catch js/Error _))
-                             (.disconnect old-src)))
-
-                         (let [source (.createBufferSource ctx)]
-                           (set! (.-buffer source) buffer)
-                           (.connect source gain-node)
-                           (.start source)
-                           (.set aux-nodes id {:buffer buffer :source source})
+                         (let [data (assoc (or (.get node-data id) {}) :buffer buffer)]
+                           (rebuild-node! rt id data)
                            (log/info :audio {:msg "Sample loaded and playing" :id id}))))
                 (.catch (fn [err]
                           (log/error :audio {:msg "Sample decode failed" :err err}))))))
     (.readAsArrayBuffer reader file)))
 
 (defn play-sample!
-  [{:keys [ctx nodes aux-nodes]} {:keys [id]}]
-  (let [gain-node (.get nodes id)]
-    (when-let [aux (.get aux-nodes id)]
-      (when-let [buffer (:buffer aux)]
-        (when-let [old-src (:source aux)]
-          (try (.stop old-src) (catch js/Error _))
-          (.disconnect old-src))
-
-        (let [source (.createBufferSource ctx)]
-          (set! (.-buffer source) buffer)
-          (.connect source gain-node)
-          (.start source)
-          (.set aux-nodes id (assoc aux :source source))
-          (log/info :audio {:msg "Sample retriggered" :id id}))))))
+  [{:keys [node-data] :as rt} {:keys [id]}]
+  (when-let [data (.get node-data id)]
+    (when (:buffer data)
+      (rebuild-node! rt id data)
+      (log/info :audio {:msg "Sample retriggered" :id id}))))
 
 (defn- stop-and-disconnect! [node]
   (when node

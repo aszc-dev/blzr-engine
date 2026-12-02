@@ -205,3 +205,35 @@
                  (is (> peak 0.01) "rebuilt delay remains connected in the audio graph")
                  (done)))
              (fn [e] (is false (str e)) (done))))))
+
+(deftest sampler-runs-on-generic-buffer-source-and-preserves-params-on-retrigger
+  (async done
+    (let [offline (js/OfflineAudioContext. 1 4410 44100)
+          r       (rt/create-runtime offline)
+          buf     (.createBuffer offline 1 4410 44100)]
+      (.fill (.getChannelData buf 0) 0.5)
+      (rt/mount! r {:nodes {"s"   {:type "sampler" :data {:loop true :loopStart 0.01 :loopEnd 0.08 :playbackRate 1.5}}
+                            "out" {:type "out" :data {}}}
+                    :edges [{:source "s" :sourceHandle "audio-out" :target "out" :targetHandle "audio-in"}]})
+      (let [initial (rt/get-node r "s")]
+        (is (instance? js/AudioBufferSourceNode initial))
+        (is (true? (.-loop initial)))
+        (is (= 0.01 (.-loopStart initial)))
+        (is (= 0.08 (.-loopEnd initial)))
+        (rt/set-param! r {:id "s" :param :buffer :value buf})
+        (let [loaded (rt/get-node r "s")]
+          (is (not (identical? initial loaded)))
+          (is (true? (.-loop loaded)))
+          (is (= 0.08 (.-loopEnd loaded)))
+          (rt/play-sample! r {:id "s"})
+          (let [retriggered (rt/get-node r "s")]
+            (is (not (identical? loaded retriggered)))
+            (is (true? (.-loop retriggered)))
+            (is (= 1.5 (.. retriggered -playbackRate -value))))))
+      (.then (.startRendering offline)
+             (fn [rendered]
+               (let [ch   (.getChannelData rendered 0)
+                     peak (areduce ch i m 0 (js/Math.max m (js/Math.abs (aget ch i))))]
+                 (is (> peak 0.4) "retriggered sampler renders audio")
+                 (done)))
+             (fn [e] (is false (str e)) (done))))))
