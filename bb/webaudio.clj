@@ -211,7 +211,7 @@
       readonly?                        :readout
       (contains? enums t)              :enum
       (= t "boolean")                  :bool
-      (re-find #"float|double|long" t) :number
+      (re-matches #"(?:unrestricted\s+|unsigned\s+)?(?:float|double|short|long(?:\s+long)?)" t) :number
       :else                            :object)))
 
 (defn- bcd-key
@@ -265,7 +265,7 @@
         construct (for [{:keys [name type] :as o} dict
                         :when (not (writable name))]
                     (cond-> {:name (keyword name) :kind :option :type type :from options
-                             :widget (if (re-find #"long|double|float" type) :number :object)
+                             :widget (widget (:enums ctx) {:type type :readonly? false})
                              :construct? true
                              :doc (get-in tbl [options :doc name])}
                       (contains? o :default) (assoc :default (:default o))

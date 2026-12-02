@@ -295,7 +295,7 @@
      :kind :option,
      :type "sequence<unsigned long>",
      :from "AudioWorkletNodeOptions",
-     :widget :number,
+     :widget :object,
      :construct? true,
      :doc
      "This array is used to configure the number of channels in each output."}
@@ -303,7 +303,7 @@
      :kind :option,
      :type "record<DOMString, double>",
      :from "AudioWorkletNodeOptions",
-     :widget :number,
+     :widget :object,
      :construct? true,
      :doc
      "This is a list of user-defined key-value pairs that are used to set the initial value of an AudioParam with the matched name in the AudioWorkletNode."}
@@ -566,7 +566,7 @@
      :kind :option,
      :type "boolean",
      :from "ConvolverOptions",
-     :widget :object,
+     :widget :bool,
      :construct? true,
      :doc
      "The opposite of the desired initial value for the normalize attribute of the ConvolverNode.",
@@ -780,7 +780,7 @@
      :kind :option,
      :type "sequence<double>",
      :from "IIRFilterOptions",
-     :widget :number,
+     :widget :object,
      :construct? true,
      :doc "The feedforward coefficients for the IIRFilterNode.",
      :required? true}
@@ -788,7 +788,7 @@
      :kind :option,
      :type "sequence<double>",
      :from "IIRFilterOptions",
-     :widget :number,
+     :widget :object,
      :construct? true,
      :doc "The feedback coefficients for the IIRFilterNode.",
      :required? true}],
