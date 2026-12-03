@@ -130,6 +130,9 @@
       (let [media-node  (wa/create! ctx (catalog/node :media) {:mediaElement "data:audio/wav;base64,"})
             stream-node (wa/create! ctx (catalog/node :stream-out) {})]
         (is (instance? js/MediaElementAudioSourceNode media-node))
+        (is (= "anonymous" (.. media-node -mediaElement -crossOrigin)))
+        (is (= ::wa/rebuild (wa/write! ctx media-node (catalog/node :media) :mediaElement "data:audio/wav;base64,AA")))
+        (is (= ::wa/rebuild (wa/write! ctx (.createGain ctx) (catalog/node :in) :mediaStream "default")))
         (is (instance? js/MediaStreamAudioDestinationNode stream-node))
         (is (instance? js/MediaStream (.-stream stream-node))))
       (finally

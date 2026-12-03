@@ -237,3 +237,14 @@
                  (is (> peak 0.4) "retriggered sampler renders audio")
                  (done)))
              (fn [e] (is false (str e)) (done))))))
+
+(deftest cached-buffer-survives-destroy-and-recreate-as-on-undo
+  (let [offline (js/OfflineAudioContext. 1 128 44100)
+        r       (rt/create-runtime offline)
+        buf     (.createBuffer offline 1 128 44100)]
+    (rt/create-node! r {:id "s" :type :sampler :data {:loop true}})
+    (rt/set-param! r {:id "s" :param :buffer :value buf})
+    (rt/destroy-node! r "s")
+    (rt/create-node! r {:id "s" :type :sampler :data {:loop true}})
+    (is (identical? buf (.-buffer (rt/get-node r "s")))
+        "recreated sampler restores cached buffer when app-db data omits :buffer")))

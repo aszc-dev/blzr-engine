@@ -85,9 +85,10 @@
 (defn- resolve-media-element [v _ctx]
   (cond
     (and (exists? js/HTMLMediaElement) (instance? js/HTMLMediaElement v)) v
-    (string? v) (let [el (js/Audio. v)]
-                  (set! (.-crossOrigin el) "anonymous")
-                  el)
+    (and (string? v) (seq v)) (let [el (js/Audio.)]
+                                (set! (.-crossOrigin el) "anonymous")
+                                (set! (.-src el) v)
+                                el)
     :else v))
 
 (defn resolve-media-stream
@@ -154,10 +155,14 @@
     (when (number? bound) (double bound))))
 
 (defn find-member
-  "Finds a member in `catalog-node` by its IDL `:name` or patch alias `:as`."
+  "Finds a member in `catalog-node` by its IDL `:name` or patch alias `:as`.
+   Prefers writable/constructor members over readonly readouts when an interface
+   exposes both under the same name."
   [catalog-node member-kw]
-  (some #(when (or (= member-kw (:name %)) (= member-kw (:as %))) %)
-        (:members catalog-node)))
+  (let [matches (filter #(or (= member-kw (:name %)) (= member-kw (:as %)))
+                        (:members catalog-node))]
+    (or (some #(when (not= :readout (:widget %)) %) matches)
+        (first matches))))
 
 (defn- snap-fft-size [v]
   (let [clamped (js/Math.max 32 (js/Math.min 32768 (js/Math.round (double v))))

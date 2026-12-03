@@ -120,11 +120,12 @@
                        :detune       {:label "Detune" :min -4800 :max 4800 :step 1}
                        :loop         {:label "Loop"}}}
 
-   :mic {:interface "MediaStreamAudioSourceNode"
-         :name "Microphone"
-         :category :source
-         :capability "Captures live audio from the system microphone input."
-         :native-type nil}
+   :in {:interface "MediaStreamAudioSourceNode"
+        :name "Audio Input"
+        :category :source
+        :capability "Captures live audio from a system audio input device."
+        :native-type nil
+        :members {:mediaStream {:label "Device"}}}
 
    :split {:interface "ChannelSplitterNode"
            :name "Ch. Splitter"
@@ -247,7 +248,8 @@
                         {:name :scan :kind :attribute :widget :param :default 0 :min 0 :max 1 :label "Scan"}
                         {:name :grainMs :kind :attribute :widget :param :default 80 :min 5 :max 500 :label "Grain (ms)"}
                         {:name :scanSpray :kind :attribute :widget :param :default 0 :min 0 :max 2 :label "Scan Spray"}
-                        {:name :panSpray :kind :attribute :widget :param :default 0 :min 0 :max 1 :label "Pan Spray"}]}
+                        {:name :panSpray :kind :attribute :widget :param :default 0 :min 0 :max 1 :label "Pan Spray"}
+                        {:name :sample :kind :attribute :widget :object :label "Sample"}]}
 
    :noise {:name "Noise"
            :category :source

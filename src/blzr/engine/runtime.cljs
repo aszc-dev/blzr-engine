@@ -5,11 +5,12 @@
   (:require
    [blzr.engine.automation :as automation]
    [blzr.engine.catalog :as catalog]
+   [blzr.engine.granular :as granular]
    [blzr.engine.webaudio :as webaudio]
    [lambdaisland.glogi :as log]
    [goog.object :as gobj]))
 
-(defrecord Runtime [ctx nodes aux-nodes node-types node-data edges timelines node-specs worklet-base worklets-ready?])
+(defrecord Runtime [ctx nodes aux-nodes node-types node-data buffers edges timelines node-specs worklet-base worklets-ready?])
 
 ;; ---- construction -----------------------------------------------------
 
@@ -27,6 +28,7 @@
                   :aux-nodes (js/Map.)
                   :node-types (js/Map.)
                   :node-data (js/Map.)
+                  :buffers (js/Map.)
                   :edges (atom #{})
                   :timelines (js/Map.)
                   :node-specs node-specs
@@ -92,12 +94,29 @@
 
 ;; ---- node lifecycle -------------------------------------------------------
 
+(defn- audio-buffer->mono [buffer]
+  (let [channels (.-numberOfChannels buffer)
+        frames   (.-length buffer)
+        mono     (js/Float32Array. frames)]
+    (if (= 1 channels)
+      (.set mono (.getChannelData buffer 0))
+      (let [scale (/ 1.0 channels)]
+        (dotimes [ch channels]
+          (let [src (.getChannelData buffer ch)]
+            (dotimes [i frames]
+              (aset mono i (+ (aget mono i) (* scale (aget src i)))))))))
+    mono))
+
 (defn create-node!
   "Creates the Web Audio node for {:keys [id type data]} from its spec."
-  [{:keys [ctx nodes aux-nodes node-types node-data node-specs]} {:keys [id type data]}]
-  (let [spec (get node-specs type)]
+  [{:keys [ctx nodes aux-nodes node-types node-data buffers node-specs]} {:keys [id type data]}]
+  (let [spec (get node-specs type)
+        cached-buf (when (and buffers (#{:sampler :granular} type) (not (:buffer data)))
+                     (.get buffers id))
+        data (cond-> (or data {})
+               cached-buf (assoc :buffer cached-buf))]
     (.set node-types id type)
-    (.set node-data id (or data {}))
+    (.set node-data id data)
 
     (cond
       (= type :out)
@@ -117,7 +136,7 @@
           (.set aux-nodes id (into {} (map (fn [k] [k (make-cs)]) aux-outs))))
         (log/info :audio {:msg "Created MIDI CV Node" :id id :type type}))
 
-      (= type :mic)
+      (= type :in)
       (let [gain (.createGain ctx)]
         (set! (.. gain -gain -value) 1.0)
         (.set nodes id gain)
@@ -127,12 +146,32 @@
                        (let [source (js/MediaStreamAudioSourceNode. ctx #js {:mediaStream stream})]
                          (.connect source gain)
                          (.set aux-nodes id {:stream stream :source source})
-                         (log/info :audio {:msg "Microphone active" :id id :device (:mediaStream data)}))
+                         (log/info :audio {:msg "Audio input active" :id id :device (:mediaStream data)}))
                        (doseq [track (.getTracks stream)]
                          (.stop track)))))
             (.catch (fn [err]
-                      (log/error :audio {:msg "Microphone access denied" :err err}))))
-        (log/info :audio {:msg "Created Mic Node (waiting for permission)" :id id}))
+                      (log/error :audio {:msg "Audio input access denied" :err err}))))
+        (log/info :audio {:msg "Created Audio Input Node (waiting for permission)" :id id}))
+
+      (= type :media)
+      (let [gain (.createGain ctx)]
+        (set! (.. gain -gain -value) 1.0)
+        (.set nodes id gain)
+        (when-let [media-input (:mediaElement data)]
+          (try
+            (let [el (webaudio/resolve-value "HTMLMediaElement" media-input ctx)]
+              (when (and el (exists? js/HTMLMediaElement) (instance? js/HTMLMediaElement el))
+                (set! (.-loop el) (boolean (:loop data)))
+                (let [source (js/MediaElementAudioSourceNode. ctx #js {:mediaElement el})]
+                  (.connect source gain)
+                  (.set aux-nodes id {:element el :source source})
+                  (when (not= false (:playing? data))
+                    (when-let [p (.play el)]
+                      (.catch p (fn [err]
+                                  (log/warn :audio {:msg "Media playback failed" :id id :err err}))))))))
+            (catch js/Error e
+              (log/error :audio {:msg "Media element create failed" :id id :err e}))))
+        (log/info :audio {:msg "Created Media Node" :id id}))
 
       (:worklet-name spec)
       (try
@@ -145,6 +184,8 @@
             (let [val (get data k (:default v))
                   p (.get (.-parameters n) (name k))]
               (when p (set! (.-value p) val))))
+          (when (and (= type :granular) (:buffer data))
+            (granular/load-sample! n (audio-buffer->mono (:buffer data)) (.-length (:buffer data))))
           (.set nodes id n)
           (log/info :audio {:msg "Created Operator Node" :type type}))
         (catch js/Error e
@@ -211,7 +252,7 @@
           tk   (timeline-key id param)
           tl   (or (.get timelines tk) (automation/timeline (.-value p)))
           abs  (automation/shift t time->sec program)
-          res  (automation/write tl t abs {:cancel-and-hold? (fn? (.-cancelAndHoldAtTime p))})
+          res  (automation/write tl t abs {:cancel-and-hold? (fn? (gobj/get p "cancelAndHoldAtTime"))})
           next (automation/prune (:timeline res) t)]
       (replay-calls! p (:calls res))
       (.set timelines tk next)
@@ -236,7 +277,7 @@
 (declare rebuild-node!)
 
 (defn set-param!
-  [{:keys [ctx nodes aux-nodes node-types node-data node-specs] :as rt} {:keys [id param value at]}]
+  [{:keys [ctx nodes aux-nodes node-types node-data buffers node-specs] :as rt} {:keys [id param value at]}]
   (let [node (.get nodes id)
         node-type (.get node-types id)
         processor-option? (set (:processor-options (get node-specs node-type)))
@@ -245,6 +286,8 @@
       (let [old-data (or (.get node-data id) {})
             new-data (assoc old-data param value)
             param-name (name param)]
+        (when (and buffers (= param :buffer) (some? value))
+          (.set buffers id value))
         (.set node-data id new-data)
         (cond
           (processor-option? param)
@@ -255,6 +298,10 @@
                                  :param param
                                  :at at
                                  :program [[:setTargetAtTime value 0 (smoothing-tc node-type param-name)]]})
+
+          (and (= node-type :media) (= param :loop))
+          (when-let [el (:element (.get aux-nodes id))]
+            (set! (.-loop el) (boolean value)))
 
           (:interface cat-node)
           (when (= ::webaudio/rebuild (webaudio/write! ctx node cat-node param value))
@@ -275,12 +322,13 @@
       (write-automation! rt {:id id :param param :at t0 :program program}))))
 
 (defn load-sample!
-  [{:keys [ctx node-data] :as rt} {:keys [id file]}]
+  [{:keys [ctx node-data buffers] :as rt} {:keys [id file]}]
   (let [reader (js/FileReader.)]
     (set! (.-onload reader)
           (fn [e]
             (-> (.decodeAudioData ctx (.. e -target -result))
                 (.then (fn [buffer]
+                         (when buffers (.set buffers id buffer))
                          (let [data (assoc (or (.get node-data id) {}) :buffer buffer)]
                            (rebuild-node! rt id data)
                            (log/info :audio {:msg "Sample loaded and playing" :id id}))))
@@ -294,6 +342,37 @@
     (when (:buffer data)
       (rebuild-node! rt id data)
       (log/info :audio {:msg "Sample retriggered" :id id}))))
+
+(defn load-granular-sample!
+  [{:keys [ctx nodes node-data buffers]} {:keys [id file]}]
+  (when-let [node (.get nodes id)]
+    (let [reader (js/FileReader.)]
+      (set! (.-onload reader)
+            (fn [e]
+              (-> (.decodeAudioData ctx (.. e -target -result))
+                  (.then (fn [buffer]
+                           (let [mono (audio-buffer->mono buffer)
+                                 frames (.-length buffer)]
+                             (when buffers (.set buffers id buffer))
+                             (.set node-data id (assoc (or (.get node-data id) {}) :buffer buffer))
+                             (granular/load-sample! node mono frames)
+                             (log/info :audio {:msg "Granular sample loaded" :id id :frames frames}))))
+                  (.catch (fn [err]
+                            (log/error :audio {:msg "Granular sample decode failed" :err err}))))))
+      (.readAsArrayBuffer reader file))))
+
+(defn toggle-media!
+  [{:keys [aux-nodes node-data]} {:keys [id]}]
+  (when-let [el (:element (.get aux-nodes id))]
+    (if (.-paused el)
+      (do
+        (.set node-data id (assoc (or (.get node-data id) {}) :playing? true))
+        (when-let [p (.play el)]
+          (.catch p (fn [err]
+                      (log/warn :audio {:msg "Media playback failed" :id id :err err})))))
+      (do
+        (.set node-data id (assoc (or (.get node-data id) {}) :playing? false))
+        (.pause el)))))
 
 (defn- stop-and-disconnect! [node]
   (when node
@@ -315,7 +394,11 @@
         (do (stop-and-disconnect! (:source aux))
             (when-let [stream (:stream aux)]
               (doseq [track (.getTracks stream)]
-                (.stop track))))))
+                (.stop track)))
+            (when-let [el (:element aux)]
+              (.pause el)
+              (.removeAttribute el "src")
+              (.load el)))))
     (.delete aux-nodes id))
 
   (.delete node-types id)
@@ -487,7 +570,7 @@
   "Stops and disconnects every live node, clears bookkeeping. Used for full
    teardown (test isolation / context close) — unlike reset-graph!, this also
    stops sources so nothing keeps playing after the context closes."
-  [{:keys [nodes aux-nodes node-types node-data edges timelines]}]
+  [{:keys [nodes aux-nodes node-types node-data buffers edges timelines]}]
   (.forEach nodes (fn [node _id]
                     (try
                       (when (exists? (.-stop node)) (.stop node))
@@ -496,6 +579,7 @@
   (.clear nodes)
   (.clear node-types)
   (.clear node-data)
+  (when buffers (.clear buffers))
   (.clear aux-nodes)
   (reset! edges #{})
   (.clear timelines))
