@@ -121,3 +121,13 @@
       (r/draw! ctx2 plan)
       (is (= (count first-pass) (count @calls2))
           "Idempotent: same plan produces same number of calls"))))
+
+(deftest styled-draw-clears-transparent-and-glows-the-trace
+  (let [{:keys [ctx calls]} (stub-ctx)
+        _    (aset ctx "clearRect" (fn [x y w h] (swap! calls conj [:clearRect x y w h])))
+        plan {:viewport {:w 100 :h 50 :dpr 1.0}
+              :layers [{:kind :trace :points [[0 25] [100 25]]}]}]
+    (r/draw! ctx plan {:background nil :trace "#fff" :glow "#fff"})
+    (is (= [:clearRect 0 0 100 50] (second @calls)))
+    (is (empty? (ops-of calls :fillRect)))
+    (is (= 2 (count (ops-of calls :stroke))) "glow pass under the trace")))
