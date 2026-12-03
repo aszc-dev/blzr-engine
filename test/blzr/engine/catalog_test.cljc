@@ -76,7 +76,7 @@
       (let [rows (catalog/face n)
             param-members (filterv #(= :param (:widget %)) (:members n))
             left-handles (:left (catalog/handles n))
-            left-geom (filterv #(= :left (:side %)) (catalog/geometry n))]
+            left-geom (filterv #(and (= :left (:side %)) (= :cv (:signal %))) (catalog/geometry n))]
         (is (= (count param-members) (count left-handles) (count left-geom)))
         (doseq [[[row m] g] (map vector left-handles left-geom)]
           (is (= m (nth rows row)))

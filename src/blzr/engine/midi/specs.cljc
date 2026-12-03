@@ -18,6 +18,7 @@
              :inputs []
              :outputs [:pitch :gate :velocity :pitch-bend]
              :cv-outputs [:pitch :gate :velocity :pitch-bend]
+             :event-outputs {:gate :gate}
              :handle-inference {"gain"      :gate
                                 "velocity"  :velocity
                                 "frequency" :pitch

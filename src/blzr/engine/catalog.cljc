@@ -3,7 +3,8 @@
    with human overrides and custom (worklet, MIDI) node definitions, plus pure
    derivations for the node shell face, handles, rail geometry and legacy specs."
   #?(:cljs (:require-macros [blzr.engine.catalog :refer [compiled-catalog]]))
-  (:require [blzr.engine.midi.specs :as midi]
+  (:require [blzr.engine.events :as events]
+            [blzr.engine.midi.specs :as midi]
             #?(:clj [clojure.edn :as edn])
             #?(:clj [clojure.java.io :as io])
             [clojure.string :as str]))
@@ -116,6 +117,7 @@
              :category :source
              :capability "Plays buffer-based sampled audio with transport and pitch controls."
              :native-type nil
+             :event-inputs {:trig :trigger}
              :members {:playbackRate {:label "Speed" :min 0.01 :max 10 :step 0.01}
                        :detune       {:label "Detune" :min -4800 :max 4800 :step 1}
                        :loop         {:label "Loop"}}}
@@ -190,24 +192,26 @@
                 :capability "Routes audio into a MediaStream for recording or WebRTC output."}})
 
 (defn- midi-spec->custom [spec capability]
-  {:name (:name spec)
-   :category :midi
-   :capability capability
-   :inputs (:inputs spec)
-   :outputs (:outputs spec)
-   :cv-outputs (:cv-outputs spec)
-   :handle-inference (:handle-inference spec)
-   :members (mapv (fn [[k p]]
-                    (cond-> {:name k
-                             :kind :attribute
-                             :widget (:type p)
-                             :label (:label p)
-                             :default (:default p)}
-                      (:options p) (assoc :enum (:options p))
-                      (:min p)     (assoc :min (:min p))
-                      (:max p)     (assoc :max (:max p))
-                      (:step p)    (assoc :step (:step p))))
-                  (:params spec))})
+  (cond-> {:name (:name spec)
+           :category :midi
+           :capability capability
+           :inputs (:inputs spec)
+           :outputs (:outputs spec)
+           :cv-outputs (:cv-outputs spec)
+           :handle-inference (:handle-inference spec)
+           :members (mapv (fn [[k p]]
+                            (cond-> {:name k
+                                     :kind :attribute
+                                     :widget (:type p)
+                                     :label (:label p)
+                                     :default (:default p)}
+                              (:options p) (assoc :enum (:options p))
+                              (:min p)     (assoc :min (:min p))
+                              (:max p)     (assoc :max (:max p))
+                              (:step p)    (assoc :step (:step p))))
+                          (:params spec))}
+    (:event-outputs spec) (assoc :event-outputs (:event-outputs spec))
+    (:event-inputs spec)  (assoc :event-inputs (:event-inputs spec))))
 
 (def custom-nodes
   {:mul {:name "Multiply (*)"
@@ -302,7 +306,8 @@
 
 (def ^:private passthrough-keys
   [:visual :face :create-args :worklet-name :worklet-options
-   :processor-options :input-indices :output-indices :cv-outputs :handle-inference])
+   :processor-options :input-indices :output-indices :cv-outputs :handle-inference
+   :event-inputs :event-outputs])
 
 (defn derive-node
   "Derives one catalog node by merging an override onto its Web Audio spec
@@ -415,24 +420,54 @@
           (mapv #(keyword (str prefix "-" %)) (range n))))
       (vec fallback-ports))))
 
+(defn event-rows
+  "Ordered event-input rows for `node` given `data`: declared `:event-inputs`
+   followed by active parameter ADSR gates in face order."
+  ([node] (event-rows node nil))
+  ([node data]
+   (let [static-rows (mapv (fn [[k kind]]
+                             {:id k
+                              :kind kind
+                              :label (str/capitalize (name k))})
+                           (:event-inputs node))
+         automations (:automations data)
+         gate-rows   (when (seq automations)
+                       (into []
+                             (keep (fn [m]
+                                     (when (= :param (:widget m))
+                                       (let [pk (or (:as m) (:name m))]
+                                         (when-let [env (get automations pk)]
+                                           {:id    (events/gate-handle pk)
+                                            :kind  :gate
+                                            :param pk
+                                            :env   env
+                                            :label (str (or (:label m) (name pk)) " Gate")})))))
+                             (face node)))]
+     (into static-rows gate-rows))))
+
 (defn handles
   "Declared handle slots for `node` (optionally parameterized by current `data`):
-   `{:top [...] :bottom [...] :left [[row member] ...] :right [...]}`."
+   `{:top [...] :bottom [...] :left [[row member] ...] :right [...] :event-left [[row ev] ...]}`."
   ([node] (handles node nil))
   ([node data]
-   (let [cv-outs (vec (or (:cv-outputs node) []))
-         top     (resolve-rail-ports node data :noi :numberOfInputs (:inputs node) "in")
-         bottom  (if (seq cv-outs)
-                   []
-                   (resolve-rail-ports node data :noo :numberOfOutputs (:outputs node) "out"))
-         left    (vec (keep-indexed (fn [row m]
-                                      (when (= :param (:widget m))
-                                        [row m]))
-                                    (face node)))]
-     {:top    top
-      :bottom bottom
-      :left   left
-      :right  cv-outs})))
+   (let [cv-outs    (vec (or (:cv-outputs node) []))
+         top        (resolve-rail-ports node data :noi :numberOfInputs (:inputs node) "in")
+         bottom     (if (seq cv-outs)
+                      []
+                      (resolve-rail-ports node data :noo :numberOfOutputs (:outputs node) "out"))
+         face-rows  (face node)
+         left       (vec (keep-indexed (fn [row m]
+                                         (when (= :param (:widget m))
+                                           [row m]))
+                                       face-rows))
+         ev-offset  (count face-rows)
+         event-left (vec (map-indexed (fn [i ev] [(+ ev-offset i) ev])
+                                      (event-rows node data)))]
+     {:top        top
+      :bottom     bottom
+      :left       left
+      :event-left event-left
+      :right      cv-outs})))
 
 (defn- horizontal-rail [side handle-type y ports bank-id]
   (let [n (count ports)]
@@ -442,6 +477,7 @@
       [{:side side
         :id bank-id
         :type handle-type
+        :signal :audio
         :x (/ (double cell-size) 2.0)
         :y (double y)
         :hit-size default-hit-size
@@ -456,6 +492,7 @@
                 {:side side
                  :id id
                  :type handle-type
+                 :signal :audio
                  :x (* pitch (inc i))
                  :y (double y)
                  :hit-size hit})
@@ -469,32 +506,48 @@
    (straddling the 192×192 shell edge)."
   ([node] (geometry node nil))
   ([node data]
-   (let [{:keys [top bottom left right]} (handles node data)
+   (let [{:keys [top bottom left event-left right]} (handles node data)
+         ev-outs   (:event-outputs node)
          top-hs    (horizontal-rail :top :target 0 top :in-bank)
          bottom-hs (horizontal-rail :bottom :source cell-size bottom :out-bank)
          left-hs   (mapv (fn [[row m]]
                            {:side :left
                             :id (or (:as m) (:name m))
                             :type :target
+                            :signal :cv
                             :x 0.0
                             :y (row-center-y row)
                             :row row
                             :hit-size default-hit-size})
                          left)
+         ev-hs     (mapv (fn [[row ev]]
+                           {:side :left
+                            :id (:id ev)
+                            :type :target
+                            :signal :event
+                            :event-kind (:kind ev)
+                            :x 0.0
+                            :y (row-center-y row)
+                            :row row
+                            :hit-size default-hit-size})
+                         event-left)
          right-hs  (vec (map-indexed
                          (fn [i id]
-                           {:side :right
-                            :id id
-                            :type :source
-                            :x (double cell-size)
-                            :y (row-center-y i)
-                            :row i
-                            :hit-size default-hit-size})
+                           (cond-> {:side :right
+                                    :id id
+                                    :type :source
+                                    :signal :cv
+                                    :x (double cell-size)
+                                    :y (row-center-y i)
+                                    :row i
+                                    :hit-size default-hit-size}
+                             (get ev-outs id) (assoc :event-kind (get ev-outs id))))
                          right))]
      (-> []
          (into top-hs)
          (into bottom-hs)
          (into left-hs)
+         (into ev-hs)
          (into right-hs)))))
 
 (defn- interface->native-type [iface]
@@ -524,7 +577,9 @@
                        (:input-indices n)         (assoc :input-indices (:input-indices n))
                        (:output-indices n)        (assoc :output-indices (:output-indices n))
                        (:cv-outputs n)            (assoc :cv-outputs (:cv-outputs n))
-                       (:handle-inference n)      (assoc :handle-inference (:handle-inference n)))]
+                       (:handle-inference n)      (assoc :handle-inference (:handle-inference n))
+                       (:event-inputs n)          (assoc :event-inputs (:event-inputs n))
+                       (:event-outputs n)         (assoc :event-outputs (:event-outputs n)))]
             [k base]))))
 
 #?(:clj

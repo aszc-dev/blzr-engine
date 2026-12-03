@@ -5,6 +5,7 @@
   (:require
    [blzr.engine.automation :as automation]
    [blzr.engine.catalog :as catalog]
+   [blzr.engine.events :as events]
    [blzr.engine.granular :as granular]
    [blzr.engine.webaudio :as webaudio]
    [lambdaisland.glogi :as log]
@@ -274,6 +275,14 @@
     (when (seq calls)
       (write-automation! rt (assoc opts :program calls)))))
 
+(defn set-automation!
+  [{:keys [node-data]} {:keys [id param env]}]
+  (let [old-data (or (.get node-data id) {})
+        new-data (if (some? env)
+                   (assoc-in old-data [:automations param] env)
+                   (update old-data :automations dissoc param))]
+    (.set node-data id new-data)))
+
 (declare rebuild-node!)
 
 (defn set-param!
@@ -448,84 +457,117 @@
 
 (defn connect!
   [{:keys [nodes node-types edges node-specs] :as rt} {:keys [source-id target-id source-handle target-handle] :as edge}]
-  (let [src (resolve-source-node rt source-id source-handle target-handle)
-        tgt (.get nodes target-id)]
+  (let [tgt-type (.get node-types target-id)]
+    (if (and tgt-type (events/event-edge? node-specs tgt-type target-handle))
+      (do
+        (swap! edges conj (edge-record edge))
+        (log/info :audio {:msg "Connected Event"
+                          :from source-id :to target-id :handle target-handle}))
+      (let [src (resolve-source-node rt source-id source-handle target-handle)
+            tgt (.get nodes target-id)]
+        (if (and src tgt)
+          (try
+            (let [handle-name (name (or target-handle "audio-in"))
+                  prop (gobj/get tgt handle-name)
+                  worklet-param (when (exists? (.-parameters tgt))
+                                  (.get (.-parameters tgt) handle-name))
+                  target-param (or prop worklet-param)
 
-    (if (and src tgt)
-      (try
-        (let [handle-name (name (or target-handle "audio-in"))
-              prop (gobj/get tgt handle-name)
-              worklet-param (when (exists? (.-parameters tgt))
-                              (.get (.-parameters tgt) handle-name))
-              target-param (or prop worklet-param)
+                  src-type (.get node-types source-id)
+                  src-spec (get node-specs src-type)
+                  tgt-spec (get node-specs tgt-type)
+                  output-idx (when src-spec
+                               (handle->index (:output-indices src-spec) source-handle))
+                  input-idx (when tgt-spec
+                              (handle->index (:input-indices tgt-spec) target-handle))]
 
-              src-type (.get node-types source-id)
-              tgt-type (.get node-types target-id)
-              src-spec (get node-specs src-type)
-              tgt-spec (get node-specs tgt-type)
-              output-idx (when src-spec
-                           (handle->index (:output-indices src-spec) source-handle))
-              input-idx (when tgt-spec
-                          (handle->index (:input-indices tgt-spec) target-handle))]
+              (cond
+                (instance? js/AudioParam target-param)
+                (do
+                  (if output-idx
+                    (.connect src target-param output-idx)
+                    (.connect src target-param))
+                  (log/info :audio {:msg "Connected Modulation"
+                                    :from source-id :to target-id :param handle-name}))
 
-          (cond
-            (instance? js/AudioParam target-param)
-            (do
-              (if output-idx
-                (.connect src target-param output-idx)
-                (.connect src target-param))
-              (log/info :audio {:msg "Connected Modulation"
-                                :from source-id :to target-id :param handle-name}))
+                (or output-idx input-idx)
+                (do
+                  (.connect src tgt (or output-idx 0) (or input-idx 0))
+                  (log/info :audio {:msg "Connected Indexed"
+                                    :from source-id :to target-id
+                                    :out-idx output-idx :in-idx input-idx}))
 
-            (or output-idx input-idx)
-            (do
-              (.connect src tgt (or output-idx 0) (or input-idx 0))
-              (log/info :audio {:msg "Connected Indexed"
-                                :from source-id :to target-id
-                                :out-idx output-idx :in-idx input-idx}))
+                :else
+                (do
+                  (.connect src tgt)
+                  (log/info :audio {:msg "Connected Audio"
+                                    :from source-id :to target-id :input handle-name})))
+              (swap! edges conj (edge-record edge)))
 
-            :else
-            (do
-              (.connect src tgt)
-              (log/info :audio {:msg "Connected Audio"
-                                :from source-id :to target-id :input handle-name})))
-          (swap! edges conj (edge-record edge)))
+            (catch js/Error e
+              (log/error :audio {:msg "Connection Failed" :error e})))
 
-        (catch js/Error e
-          (log/error :audio {:msg "Connection Failed" :error e})))
-
-      (log/warn :audio {:msg "Missing nodes for connection"}))))
+          (log/warn :audio {:msg "Missing nodes for connection"}))))))
 
 (defn disconnect!
   [{:keys [nodes node-types edges node-specs] :as rt} {:keys [source-id target-id source-handle target-handle] :as edge}]
-  (let [src (resolve-source-node rt source-id source-handle target-handle)
-        tgt (.get nodes target-id)]
+  (let [tgt-type (.get node-types target-id)]
     (swap! edges disj (edge-record edge))
-    (when (and src tgt)
-      (try
-        (let [tgt-type (.get node-types target-id)
-              src-spec (get node-specs (.get node-types source-id))
-              tgt-spec (get node-specs tgt-type)
-              output-idx (when src-spec
-                           (handle->index (:output-indices src-spec) source-handle))
-              input-idx (when tgt-spec
-                          (handle->index (:input-indices tgt-spec) target-handle))]
+    (when-not (and tgt-type (events/event-edge? node-specs tgt-type target-handle))
+      (let [src (resolve-source-node rt source-id source-handle target-handle)
+            tgt (.get nodes target-id)]
+        (when (and src tgt)
+          (try
+            (let [src-spec (get node-specs (.get node-types source-id))
+                  tgt-spec (get node-specs tgt-type)
+                  output-idx (when src-spec
+                               (handle->index (:output-indices src-spec) source-handle))
+                  input-idx (when tgt-spec
+                              (handle->index (:input-indices tgt-spec) target-handle))]
 
-          (cond
-            (and target-handle (not= target-handle "audio-in") (nil? input-idx))
-            (if-let [param (get-audio-param tgt target-handle)]
-              (.disconnect src param)
-              (log/warn :audio {:msg "Parameter to disconnect doesn't exist" :param target-handle}))
+              (cond
+                (and target-handle (not= target-handle "audio-in") (nil? input-idx))
+                (if-let [param (get-audio-param tgt target-handle)]
+                  (.disconnect src param)
+                  (log/warn :audio {:msg "Parameter to disconnect doesn't exist" :param target-handle}))
 
-            (or output-idx input-idx)
-            (.disconnect src tgt (or output-idx 0) (or input-idx 0))
+                (or output-idx input-idx)
+                (.disconnect src tgt (or output-idx 0) (or input-idx 0))
 
-            :else
-            (.disconnect src tgt)))
+                :else
+                (.disconnect src tgt)))
 
-        (log/info :audio {:msg "Disconnected" :src source-id :tgt target-id})
-        (catch js/Error e
-          (log/warn :audio {:msg "Disconnect warning" :exception e}))))))
+            (log/info :audio {:msg "Disconnected" :src source-id :tgt target-id})
+            (catch js/Error e
+              (log/warn :audio {:msg "Disconnect warning" :exception e}))))))))
+
+(defn- js-map->clj [m]
+  (let [acc (volatile! (transient {}))]
+    (.forEach m (fn [v k] (vswap! acc assoc! k v)))
+    (persistent! @acc)))
+
+(defn emit-event!
+  [{:keys [edges node-specs node-types node-data] :as rt} event]
+  (let [actions (events/route-event @edges
+                                    node-specs
+                                    (js-map->clj node-types)
+                                    (js-map->clj node-data)
+                                    event)]
+    (doseq [{:keys [action id param env at]} actions]
+      (case action
+        :play-sample
+        (play-sample! rt {:id id})
+
+        :trigger-param
+        (trigger-param! rt (cond-> {:id id :param param :program (automation/adsr-program env)}
+                             (some? at) (assoc :at at)))
+
+        :release-param
+        (release-param! rt (cond-> {:id id :param param :program (automation/adsr-program env)}
+                             (some? at) (assoc :at at)))
+
+        nil))
+    actions))
 
 (defn rebuild-node!
   "Rebuilds node `id` in place with `new-data`, reconnecting every incident edge.
