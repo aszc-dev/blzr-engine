@@ -121,7 +121,9 @@
              :visual {:kind :waveform :rows 3}
              :members {:playbackRate {:label "Speed" :min 0.01 :max 10 :step 0.01}
                        :detune       {:label "Detune" :min -4800 :max 4800 :step 1}
-                       :loop         {:label "Loop"}}}
+                       :loop         {:label "Loop"}
+                       :loopStart    {:hidden? true}
+                       :loopEnd      {:hidden? true}}}
 
    :in {:interface "MediaStreamAudioSourceNode"
         :name "Audio Input"
@@ -185,7 +187,14 @@
            :name "Media Element"
            :category :source
            :capability "Streams audio from an HTML media element or audio URL into the graph."
-           :members {:mediaElement {:label "Audio URL"}}}
+           :members {:mediaElement {:label "Audio URL"}}
+           :extra-members [{:name :playbackRate :label "Speed" :widget :number :type "double"
+                            :default 1.0 :min 0.25 :max 4.0 :step 0.05
+                            :doc "Playback speed multiplier of the media element."}
+                           {:name :loop :label "Loop" :widget :bool :type "boolean" :default false
+                            :doc "Restarts media playback automatically upon reaching the end."}
+                           {:name :preservesPitch :label "Keep Pitch" :widget :bool :type "boolean" :default true
+                            :doc "Preserves audio pitch when changing playback speed."}]}
 
    :stream-out {:interface "MediaStreamAudioDestinationNode"
                 :name "Stream Out"
@@ -321,9 +330,10 @@
           (throw (ex-info (str "Unknown Web Audio interface: " iface)
                           {:node node-key :interface iface})))
         (let [overrides (:members spec)
-              members (->> (:members raw)
-                           (filter shipped?)
-                           (mapv (fn [m] (merge-member m (get overrides (:name m))))))
+              members (into (->> (:members raw)
+                                 (filter shipped?)
+                                 (mapv (fn [m] (merge-member m (get overrides (:name m))))))
+                            (:extra-members spec))
               io (:io raw)]
           (cond-> (merge {:key        node-key
                           :name       (:name spec)

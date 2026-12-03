@@ -163,6 +163,10 @@
             (let [el (webaudio/resolve-value "HTMLMediaElement" media-input ctx)]
               (when (and el (exists? js/HTMLMediaElement) (instance? js/HTMLMediaElement el))
                 (set! (.-loop el) (boolean (:loop data)))
+                (set! (.-playbackRate el) (double (or (:playbackRate data) 1.0)))
+                (when (some? (.-preservesPitch el))
+                  (set! (.-preservesPitch el)
+                        (if (contains? data :preservesPitch) (boolean (:preservesPitch data)) true)))
                 (let [source (js/MediaElementAudioSourceNode. ctx #js {:mediaElement el})]
                   (.connect source gain)
                   (.set aux-nodes id {:element el :source source})
@@ -308,9 +312,13 @@
                                  :at at
                                  :program [[:setTargetAtTime value 0 (smoothing-tc node-type param-name)]]})
 
-          (and (= node-type :media) (= param :loop))
+          (and (= node-type :media) (#{:loop :playbackRate :preservesPitch} param))
           (when-let [el (:element (.get aux-nodes id))]
-            (set! (.-loop el) (boolean value)))
+            (case param
+              :loop           (set! (.-loop el) (boolean value))
+              :playbackRate   (set! (.-playbackRate el) (double value))
+              :preservesPitch (when (some? (.-preservesPitch el))
+                                (set! (.-preservesPitch el) (boolean value)))))
 
           (:interface cat-node)
           (when (= ::webaudio/rebuild (webaudio/write! ctx node cat-node param value))
