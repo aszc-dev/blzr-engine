@@ -166,6 +166,25 @@
                              (catalog/derive-node model :bad {:interface "NopeNode" :name "Bad"
                                                               :category :effect :capability ""}))))))
 
+(deftest midi-output-rows-align-right-handles-and-resolve-labels
+  (let [midi     (catalog/node :midi)
+        midi-out (catalog/output-rows midi {})
+        midi-rh  (filterv #(= :right (:side %)) (catalog/geometry midi {}))
+        offset   (count (catalog/face midi))]
+    (is (= [{:id :pitch :label "Pitch"}
+            {:id :gate :label "Gate" :event-kind :gate}
+            {:id :velocity :label "Velocity"}
+            {:id :pitch-bend :label "Bend"}]
+           midi-out))
+    (is (= (mapv #(+ offset %) (range 4)) (mapv :row midi-rh)))
+    (is (= (mapv :id midi-out) (mapv :id midi-rh))))
+  (let [cc (catalog/node :midi-cc)]
+    (is (= [{:id :value :label "Mod Wheel"}] (catalog/output-rows cc {})))
+    (is (= [{:id :value :label "Cutoff"}] (catalog/output-rows cc {:cc 74})))
+    (is (= [{:id :value :label "CC 20"}] (catalog/output-rows cc {:cc 20})))
+    (is (= [(count (catalog/face cc))]
+           (mapv :row (filterv #(= :right (:side %)) (catalog/geometry cc {:cc 74})))))))
+
 (deftest lookup-helpers-resolve-and-fall-back
   (is (= :source (catalog/node-category :osc)))
   (is (= :output (catalog/node-category :out)))

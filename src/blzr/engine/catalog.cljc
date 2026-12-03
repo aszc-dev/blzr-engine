@@ -220,6 +220,7 @@
                               (:max p)     (assoc :max (:max p))
                               (:step p)    (assoc :step (:step p))))
                           (:params spec))}
+    (:output-labels spec) (assoc :output-labels (:output-labels spec))
     (:event-outputs spec) (assoc :event-outputs (:event-outputs spec))
     (:event-inputs spec)  (assoc :event-inputs (:event-inputs spec))))
 
@@ -316,7 +317,7 @@
 
 (def ^:private passthrough-keys
   [:visual :face :create-args :worklet-name :worklet-options
-   :processor-options :input-indices :output-indices :cv-outputs :handle-inference
+   :processor-options :input-indices :output-indices :cv-outputs :output-labels :handle-inference
    :event-inputs :event-outputs])
 
 (defn derive-node
@@ -456,9 +457,24 @@
                              (face node)))]
      (into static-rows gate-rows))))
 
+(defn- resolve-output-label [node id data]
+  (let [spec (get-in node [:output-labels id])]
+    (cond
+      (string? spec)     spec
+      (= :cc-label spec) (midi/cc-label (int (if (number? (:cc data)) (:cc data) 1)))
+      :else              (str/capitalize (name id)))))
+
+(defn output-rows
+  ([node] (output-rows node nil))
+  ([node data]
+   (let [ev-outs (:event-outputs node)]
+     (mapv (fn [id]
+             (cond-> {:id    id
+                      :label (resolve-output-label node id data)}
+               (get ev-outs id) (assoc :event-kind (get ev-outs id))))
+           (:cv-outputs node)))))
+
 (defn handles
-  "Declared handle slots for `node` (optionally parameterized by current `data`):
-   `{:top [...] :bottom [...] :left [[row member] ...] :right [...] :event-left [[row ev] ...]}`."
   ([node] (handles node nil))
   ([node data]
    (let [cv-outs    (vec (or (:cv-outputs node) []))
@@ -471,14 +487,17 @@
                                          (when (= :param (:widget m))
                                            [row m]))
                                        face-rows))
+         ev-rows    (event-rows node data)
          ev-offset  (count face-rows)
-         event-left (vec (map-indexed (fn [i ev] [(+ ev-offset i) ev])
-                                      (event-rows node data)))]
+         event-left (vec (map-indexed (fn [i ev] [(+ ev-offset i) ev]) ev-rows))
+         out-offset (+ ev-offset (count ev-rows))
+         right      (vec (map-indexed (fn [i out] [(+ out-offset i) out])
+                                      (output-rows node data)))]
      {:top        top
       :bottom     bottom
       :left       left
       :event-left event-left
-      :right      cv-outs})))
+      :right      right})))
 
 (defn- horizontal-rail [side handle-type y ports bank-id]
   (let [n (count ports)]
@@ -518,7 +537,6 @@
   ([node] (geometry node nil))
   ([node data]
    (let [{:keys [top bottom left event-left right]} (handles node data)
-         ev-outs   (:event-outputs node)
          top-hs    (horizontal-rail :top :target 0 top :in-bank)
          bottom-hs (horizontal-rail :bottom :source cell-size bottom :out-bank)
          left-hs   (mapv (fn [[row m]]
@@ -542,18 +560,17 @@
                             :row row
                             :hit-size default-hit-size})
                          event-left)
-         right-hs  (vec (map-indexed
-                         (fn [i id]
+         right-hs  (mapv (fn [[row {:keys [id event-kind]}]]
                            (cond-> {:side :right
                                     :id id
                                     :type :source
                                     :signal :cv
                                     :x (double cell-size)
-                                    :y (row-center-y i)
-                                    :row i
+                                    :y (row-center-y row)
+                                    :row row
                                     :hit-size default-hit-size}
-                             (get ev-outs id) (assoc :event-kind (get ev-outs id))))
-                         right))]
+                             event-kind (assoc :event-kind event-kind)))
+                         right)]
      (-> []
          (into top-hs)
          (into bottom-hs)

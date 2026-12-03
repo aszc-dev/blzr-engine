@@ -18,6 +18,7 @@
              :inputs []
              :outputs [:pitch :gate :velocity :pitch-bend]
              :cv-outputs [:pitch :gate :velocity :pitch-bend]
+             :output-labels {:pitch "Pitch" :gate "Gate" :velocity "Velocity" :pitch-bend "Bend"}
              :event-outputs {:gate :gate}
              :handle-inference {"gain"      :gate
                                 "velocity"  :velocity
@@ -35,6 +36,7 @@
              :inputs []
              :outputs [:value]
              :cv-outputs [:value]
+             :output-labels {:value :cc-label}
              :handle-inference {}
              :params {:device  {:type :enum :default "all" :label "Device"
                                 :options ["all"]}
