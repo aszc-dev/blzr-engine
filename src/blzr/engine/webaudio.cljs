@@ -265,7 +265,9 @@
          nil
 
          (and (= interface "OscillatorNode") (= name :periodicWave))
-         (.setPeriodicWave node (resolve-value "PeriodicWave" value ctx resolvers))
+         (if (some? value)
+           (.setPeriodicWave node (resolve-value "PeriodicWave" value ctx resolvers))
+           (set! (.-type node) "sine"))
 
          (and (= interface "AudioBufferSourceNode") (= name :buffer))
          ::rebuild

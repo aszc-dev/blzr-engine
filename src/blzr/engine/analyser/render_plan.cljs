@@ -286,6 +286,7 @@
   (let [{:keys [harmonics freq-scale db-scale fft-size axis-mode]} config
         viewport (merge default-viewport viewport)
         {:keys [w h]} viewport
+        compact? (or (< w 240) (< h 110))
         floor (:floor db-scale -100.0)
         grid-on? (not (false? (:grid-on? config)))
         {:keys [locked? period-samples]} trigger
@@ -306,7 +307,7 @@
                                :bars (mag-db->bars peak-mag-db sample-rate
                                                    (or fft-size 4096)
                                                    freq-scale floor w h)})
-        axis-labels-layer (when grid-on?
+        axis-labels-layer (when (and grid-on? (not compact?))
                             {:kind :axis-labels
                              :freq-labels (freq-axis-labels
                                            freq-scale
@@ -314,7 +315,9 @@
                                            w)})]
     {:viewport viewport
      :layers (cond-> []
-               grid-on?            (conj {:kind :grid :v-divs 8 :h-divs 10})
+               grid-on?            (conj {:kind :grid
+                                          :v-divs (if compact? 4 8)
+                                          :h-divs (if compact? 4 10)})
                true                (conj trace-layer spectrum-layer)
                peak-spectrum-layer (conj peak-spectrum-layer)
                axis-labels-layer   (conj axis-labels-layer)

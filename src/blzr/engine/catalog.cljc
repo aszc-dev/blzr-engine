@@ -83,7 +83,11 @@
            :name "Oscilloscope"
            :category :output
            :capability "Analyzes incoming signal data for oscilloscope and spectrum visualization."
-           :visual {:kind :scope :rows 4}}
+           :visual {:kind :scope :rows 4}
+           :members {:fftSize               {:label "FFT"}
+                     :minDecibels           {:label "Min dB"}
+                     :maxDecibels           {:label "Max dB"}
+                     :smoothingTimeConstant {:label "Smooth"}}}
 
    :const {:interface "ConstantSourceNode"
            :name "Constant"
@@ -211,7 +215,7 @@
          :worklet-name "mul-processor"
          :inputs [:a]
          :outputs [:result]
-         :members [{:name :b :kind :attribute :widget :param :default 1 :label "Mod B"}]}
+         :members [{:name :b :kind :attribute :widget :param :default 1 :min -1000 :max 1000 :label "Mod B"}]}
 
    :add {:name "Add (+)"
          :category :routing
@@ -219,7 +223,7 @@
          :worklet-name "add-processor"
          :inputs [:a]
          :outputs [:result]
-         :members [{:name :b :kind :attribute :widget :param :default 0 :label "Offset B"}]}
+         :members [{:name :b :kind :attribute :widget :param :default 0 :min -1000 :max 1000 :label "Offset B"}]}
 
    :env {:name "Envelope Follower"
          :category :routing
