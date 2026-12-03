@@ -116,6 +116,7 @@
              :category :source
              :capability "Plays buffer-based sampled audio with transport and pitch controls."
              :native-type nil
+             :visual {:kind :waveform :rows 3}
              :members {:playbackRate {:label "Speed" :min 0.01 :max 10 :step 0.01}
                        :detune       {:label "Detune" :min -4800 :max 4800 :step 1}
                        :loop         {:label "Loop"}}}

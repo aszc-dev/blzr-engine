@@ -10,22 +10,32 @@
    Tested via a recording canvas stub — renderer correctness is
    asserted as a sequence of API calls, not pixels.")
 
-(def ^:private grid-stroke        "#222")
-(def ^:private trace-stroke       "#8f0")
-(def ^:private trace-width        1.5)
-(def ^:private spectrum-fill      "#09c")
-(def ^:private peak-hold-stroke   "#fc0")
-(def ^:private peak-hold-width    1.0)
-(def ^:private axis-label-fill    "rgba(200,200,200,0.7)")
-(def ^:private axis-label-font    "10px monospace")
-(def ^:private bg-fill            "#000")
+(def default-style
+  "Colors and stroke widths `draw!` uses when the caller passes no style.
+   `:background` nil clears the canvas to transparent instead of filling it;
+   `:glow` set strokes a wide translucent pass under the trace."
+  {:background "#000"
+   :grid       "#222"
+   :trace      "#8f0"
+   :glow       nil
+   :spectrum   "#09c"
+   :peak-hold  "#fc0"
+   :label      "rgba(200,200,200,0.7)"})
 
-(defn- clear! [ctx w h]
-  (set! (.-fillStyle ctx) bg-fill)
-  (.fillRect ctx 0 0 w h))
+(def ^:private trace-width     1.5)
+(def ^:private glow-width      4.0)
+(def ^:private glow-alpha      0.3)
+(def ^:private peak-hold-width 1.0)
+(def ^:private axis-label-font "10px monospace")
 
-(defn- draw-grid! [ctx w h v-divs h-divs]
-  (set! (.-strokeStyle ctx) grid-stroke)
+(defn- clear! [ctx w h background]
+  (if background
+    (do (set! (.-fillStyle ctx) background)
+        (.fillRect ctx 0 0 w h))
+    (.clearRect ctx 0 0 w h)))
+
+(defn- draw-grid! [ctx w h v-divs h-divs color]
+  (set! (.-strokeStyle ctx) color)
   (set! (.-lineWidth ctx) 1)
   (.beginPath ctx)
   (dotimes [i (inc v-divs)]
@@ -38,26 +48,33 @@
       (.lineTo ctx w y)))
   (.stroke ctx))
 
-(defn- draw-trace! [ctx points]
-  (when (seq points)
-    (set! (.-strokeStyle ctx) trace-stroke)
-    (set! (.-lineWidth ctx) trace-width)
-    (.beginPath ctx)
-    (let [[x0 y0] (first points)]
-      (.moveTo ctx x0 y0))
-    (doseq [[x y] (rest points)]
-      (.lineTo ctx x y))
-    (.stroke ctx)))
+(defn- stroke-polyline! [ctx points color width]
+  (set! (.-strokeStyle ctx) color)
+  (set! (.-lineWidth ctx) width)
+  (.beginPath ctx)
+  (let [[x0 y0] (first points)]
+    (.moveTo ctx x0 y0))
+  (doseq [[x y] (rest points)]
+    (.lineTo ctx x y))
+  (.stroke ctx))
 
-(defn- draw-spectrum! [ctx bars]
+(defn- draw-trace! [ctx points {:keys [trace glow]}]
+  (when (seq points)
+    (when glow
+      (set! (.-globalAlpha ctx) glow-alpha)
+      (stroke-polyline! ctx points glow glow-width)
+      (set! (.-globalAlpha ctx) 1.0))
+    (stroke-polyline! ctx points trace trace-width)))
+
+(defn- draw-spectrum! [ctx bars color]
   (when (seq bars)
-    (set! (.-fillStyle ctx) spectrum-fill)
+    (set! (.-fillStyle ctx) color)
     (doseq [[x y bw bh] bars]
       (.fillRect ctx x y bw bh))))
 
-(defn- draw-axis-labels! [ctx h freq-labels]
+(defn- draw-axis-labels! [ctx h freq-labels color]
   (when (seq freq-labels)
-    (set! (.-fillStyle ctx) axis-label-fill)
+    (set! (.-fillStyle ctx) color)
     (set! (.-font ctx) axis-label-font)
     (set! (.-textBaseline ctx) "bottom")
     (set! (.-textAlign ctx) "center")
@@ -65,9 +82,9 @@
       (doseq [{:keys [px-x label]} freq-labels]
         (.fillText ctx label px-x y)))))
 
-(defn- draw-peak-spectrum! [ctx bars]
+(defn- draw-peak-spectrum! [ctx bars color]
   (when (seq bars)
-    (set! (.-strokeStyle ctx) peak-hold-stroke)
+    (set! (.-strokeStyle ctx) color)
     (set! (.-lineWidth ctx) peak-hold-width)
     (.beginPath ctx)
     (let [[x0 y0 bw0 _] (first bars)]
@@ -78,20 +95,23 @@
 
 (defn draw!
   "Consume render-plan, issue canvas calls. Idempotent — calling with
-   the same plan twice produces the same call sequence."
-  [ctx {:keys [viewport layers]}]
-  (let [{:keys [w h dpr]} viewport
-        dpr (or dpr 1.0)]
-    (.setTransform ctx dpr 0 0 dpr 0 0)
-    (clear! ctx w h)
-    (doseq [{:keys [kind] :as layer} layers]
-      (case kind
-        :grid          (draw-grid! ctx w h (:v-divs layer) (:h-divs layer))
-        :trace         (draw-trace! ctx (:points layer))
-        :spectrum      (draw-spectrum! ctx (:bars layer))
-        :peak-spectrum (draw-peak-spectrum! ctx (:bars layer))
-        :axis-labels   (draw-axis-labels! ctx h (:freq-labels layer))
-        :harmonics     nil
-        :cursors       nil
-        :readout       nil
-        nil))))
+   the same plan twice produces the same call sequence. `style` overrides
+   keys of `default-style`."
+  ([ctx plan] (draw! ctx plan nil))
+  ([ctx {:keys [viewport layers]} style]
+   (let [{:keys [w h dpr]} viewport
+         dpr   (or dpr 1.0)
+         style (merge default-style style)]
+     (.setTransform ctx dpr 0 0 dpr 0 0)
+     (clear! ctx w h (:background style))
+     (doseq [{:keys [kind] :as layer} layers]
+       (case kind
+         :grid          (draw-grid! ctx w h (:v-divs layer) (:h-divs layer) (:grid style))
+         :trace         (draw-trace! ctx (:points layer) style)
+         :spectrum      (draw-spectrum! ctx (:bars layer) (:spectrum style))
+         :peak-spectrum (draw-peak-spectrum! ctx (:bars layer) (:peak-hold style))
+         :axis-labels   (draw-axis-labels! ctx h (:freq-labels layer) (:label style))
+         :harmonics     nil
+         :cursors       nil
+         :readout       nil
+         nil)))))
