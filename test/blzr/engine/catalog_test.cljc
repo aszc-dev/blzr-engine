@@ -49,7 +49,7 @@
 (deftest aliased-object-presets-project-to-params
   (let [reverb-ir (get-in catalog/nodes [:reverb :params :ir])
         dist-curve (get-in catalog/nodes [:dist :params :curve])]
-    (is (= {:label "Impulse Response" :type :enum :default "room"
+    (is (= {:label "IR" :type :enum :default "room"
             :options ["hall" "room" "plate" "spring"]}
            reverb-ir))
     (is (= {:label "Curve" :type :enum :default "soft"
@@ -58,6 +58,14 @@
 
 (deftest no-shipped-node-leaves-unbounded-ui-range
   (is (= [] (catalog/needs-ui-range catalog/nodes))))
+
+(deftest every-face-label-is-short-and-human
+  (doseq [[k n] catalog/nodes
+          member (catalog/face n)
+          :let [label (or (:label member) (name (:name member)))]]
+    (testing (str (name k) "/" (name (:name member)) " (" label ")")
+      (is (<= (count label) 9))
+      (is (nil? (re-find #"[a-z][A-Z]" (clojure.string/replace label "dB" "")))))))
 
 (deftest every-face-fits-within-ten-rows-with-params-first
   (doseq [[k n] catalog/nodes]

@@ -36,7 +36,7 @@
          :members {:frequency    {:label "Freq" :min 0 :scale :log}
                    :detune       {:label "Detune" :min -4800 :max 4800}
                    :type         {:label "Wave" :enum ["sine" "square" "sawtooth" "triangle" "glottal"]}
-                   :periodicWave {:label "Periodic Wave" :presets ["glottal"]}}}
+                   :periodicWave {:label "Periodic" :presets ["glottal"]}}}
 
    :amp {:interface "GainNode"
          :name "Gain / VCA"
@@ -61,7 +61,7 @@
          :capability "Delays the incoming signal in time for echo, slapback, rhythmic repeats, and feedback networks."
          :create-args [5.0]
          :members {:delayTime    {:label "Time (s)" :default 0.3}
-                   :maxDelayTime {:default 5.0 :min 0.01 :max 10.0}}}
+                   :maxDelayTime {:label "Max Time" :default 5.0 :min 0.01 :max 10.0}}}
 
    :comp {:interface "DynamicsCompressorNode"
           :name "Compressor"
@@ -101,7 +101,7 @@
           :category :effect
           :capability "Applies non-linear waveshaping to add harmonic saturation, distortion, and timbral color."
           :members {:curve      {:label "Curve" :presets ["soft" "hard" "fuzz" "clean"] :default "soft"}
-                    :oversample {:label "Oversample"}}}
+                    :oversample {:label "Oversamp"}}}
 
    :reverb {:interface "ConvolverNode"
             :name "Reverb"
@@ -109,7 +109,7 @@
             :capability "Applies convolution reverb using generated impulse responses."
             :members {:normalize            {:label "Normalize" :default true}
                       :disableNormalization {:hidden? true}
-                      :buffer               {:label "Impulse Response" :as :ir
+                      :buffer               {:label "IR" :as :ir
                                              :presets ["hall" "room" "plate" "spring"] :default "room"}}}
 
    :sampler {:interface "AudioBufferSourceNode"
@@ -139,7 +139,7 @@
            :create-args [2]
            :outputs [:left :right]
            :output-indices {:left 0 :right 1}
-           :members {:numberOfOutputs {:default 2 :min 1 :max 32 :step 1}}}
+           :members {:numberOfOutputs {:label "Outputs" :default 2 :min 1 :max 32 :step 1}}}
 
    :merge {:interface "ChannelMergerNode"
            :name "Ch. Merger"
@@ -148,7 +148,7 @@
            :create-args [2]
            :inputs [:left :right]
            :input-indices {:left 0 :right 1}
-           :members {:numberOfInputs {:default 2 :min 1 :max 32 :step 1}}}
+           :members {:numberOfInputs {:label "Inputs" :default 2 :min 1 :max 32 :step 1}}}
 
    :out {:interface "AudioDestinationNode"
          :name "Output"
@@ -180,7 +180,7 @@
          :name "IIR Filter"
          :category :effect
          :capability "Applies a general infinite impulse response filter defined by feedforward and feedback coefficients."
-         :members {:feedforward {:label "Feedforward" :default [1.0]}
+         :members {:feedforward {:label "Feedfwd" :default [1.0]}
                    :feedback    {:label "Feedback" :default [1.0]}}}
 
    :media {:interface "MediaElementAudioSourceNode"
@@ -193,7 +193,7 @@
                             :doc "Playback speed multiplier of the media element."}
                            {:name :loop :label "Loop" :widget :bool :type "boolean" :default false
                             :doc "Restarts media playback automatically upon reaching the end."}
-                           {:name :preservesPitch :label "Keep Pitch" :widget :bool :type "boolean" :default true
+                           {:name :preservesPitch :label "Pitch" :widget :bool :type "boolean" :default true
                             :doc "Preserves audio pitch when changing playback speed."}]}
 
    :stream-out {:interface "MediaStreamAudioDestinationNode"
@@ -261,8 +261,8 @@
               :outputs [:audio-out]
               :members [{:name :density :kind :attribute :widget :param :default 20 :min 0 :max 200 :label "Density" :scale :log}
                         {:name :scan :kind :attribute :widget :param :default 0 :min 0 :max 1 :label "Scan"}
-                        {:name :grainMs :kind :attribute :widget :param :default 80 :min 5 :max 500 :label "Grain (ms)"}
-                        {:name :scanSpray :kind :attribute :widget :param :default 0 :min 0 :max 2 :label "Scan Spray"}
+                        {:name :grainMs :kind :attribute :widget :param :default 80 :min 5 :max 500 :label "Grain ms"}
+                        {:name :scanSpray :kind :attribute :widget :param :default 0 :min 0 :max 2 :label "Scan Spr"}
                         {:name :panSpray :kind :attribute :widget :param :default 0 :min 0 :max 1 :label "Pan Spray"}
                         {:name :sample :kind :attribute :widget :object :label "Sample"}]}
 
