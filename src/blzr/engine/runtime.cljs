@@ -611,7 +611,9 @@
             {tgt :node aux-tgt? :aux?} (resolve-target-node rt target-id target-handle)]
         (when (and src tgt)
           (try
-            (let [src-spec (get node-specs (.get node-types source-id))
+            (let [handle-name (name (or target-handle "audio-in"))
+                  target-param (when-not aux-tgt? (get-audio-param tgt handle-name))
+                  src-spec (get node-specs (.get node-types source-id))
                   tgt-spec (get node-specs tgt-type)
                   output-idx (when src-spec
                                (handle->index (:output-indices src-spec) source-handle))
@@ -619,10 +621,10 @@
                               (handle->index (:input-indices tgt-spec) target-handle))]
 
               (cond
-                (and (not aux-tgt?) target-handle (not= target-handle "audio-in") (nil? input-idx))
-                (if-let [param (get-audio-param tgt target-handle)]
-                  (.disconnect src param)
-                  (log/warn :audio {:msg "Parameter to disconnect doesn't exist" :param target-handle}))
+                target-param
+                (if output-idx
+                  (.disconnect src target-param output-idx)
+                  (.disconnect src target-param))
 
                 (or output-idx input-idx)
                 (.disconnect src tgt (or output-idx 0) (or input-idx 0))
