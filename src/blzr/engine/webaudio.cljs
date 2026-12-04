@@ -71,10 +71,22 @@
     (string? v)                  (generate-impulse-response ctx v)
     :else                        v))
 
+(defn make-partials-wave
+  "Create a PeriodicWave from sine partial amplitudes: element k is the
+   amplitude of harmonic k+1. Web Audio normalizes the result to peak 1."
+  [ctx partials]
+  (let [n    (count partials)
+        real (js/Float32Array. (inc n))
+        imag (js/Float32Array. (inc n))]
+    (doseq [[i a] (map-indexed vector partials)]
+      (aset imag (inc i) (double a)))
+    (.createPeriodicWave ctx real imag)))
+
 (defn- resolve-periodic-wave [v ctx]
   (cond
     (instance? js/PeriodicWave v) v
     (= v "glottal")               (make-glottal-wave ctx)
+    (sequential? v)               (make-partials-wave ctx v)
     :else                         v))
 
 (defn- resolve-double-seq [v _ctx]

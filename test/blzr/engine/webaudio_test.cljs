@@ -22,7 +22,7 @@
       (gen/sample (gen/double* {:min lo :max hi :NaN? false :infinite? false}) 5))
 
     :enum
-    enum
+    (remove #{"custom"} enum)
 
     :bool
     [true false]
@@ -62,8 +62,7 @@
                   :param  (is (close-f32? v got) (str k " " name " wrote " v " got " got))
                   :number (is (close-f32? v got) (str k " " name " wrote " v " got " got))
                   :bool   (is (= v got) (str k " " name))
-                  :enum   (is (= (if (and (= iface "OscillatorNode") (= v "glottal")) "custom" v) got)
-                              (str k " " name))
+                  :enum   (is (= v got) (str k " " name))
                   :object (is (some? got) (str k " " name)))))))))))
 
 (deftest destination-is-singleton
@@ -79,6 +78,17 @@
     (wa/write! ctx node spec :type "sawtooth")
     (is (= "sawtooth" (.-type node)))
     (wa/write! ctx node spec :type "glottal")
+    (is (= "custom" (.-type node)))))
+
+(deftest oscillator-partials-build-a-custom-wave
+  (let [ctx  (js/OfflineAudioContext. 1 128 48000)
+        spec (catalog/node :osc)
+        node (wa/create! ctx spec {:type "custom" :periodicWave [1 0.5 0 0.25]})]
+    (is (= "custom" (.-type node)))
+    (wa/write! ctx node spec :periodicWave nil)
+    (is (= "sine" (.-type node)))
+    (wa/write! ctx node spec :periodicWave [0 1])
+    (wa/write! ctx node spec :type "custom")
     (is (= "custom" (.-type node)))))
 
 (deftest convolver-normalize-applies-at-construction-and-on-write

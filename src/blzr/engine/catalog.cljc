@@ -33,10 +33,11 @@
          :name "Oscillator"
          :category :source
          :capability "Generates periodic waveforms for synthesis and modulation."
+         :visual {:kind :partials :rows 3}
          :members {:frequency    {:label "Freq" :min 0 :scale :log}
                    :detune       {:label "Detune" :min -4800 :max 4800}
-                   :type         {:label "Wave" :enum ["sine" "square" "sawtooth" "triangle" "glottal"]}
-                   :periodicWave {:label "Periodic" :presets ["glottal"]}}}
+                   :type         {:label "Wave" :enum ["sine" "square" "sawtooth" "triangle" "custom"]}
+                   :periodicWave {:hidden? true}}}
 
    :amp {:interface "GainNode"
          :name "Gain / VCA"
