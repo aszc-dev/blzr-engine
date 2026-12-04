@@ -266,43 +266,39 @@
        (when note (str "  " note (when cents (str " " (int cents) "¢"))))
        (when peak-db (str "  " (.toFixed peak-db 1) " dBFS"))))
 
+(defn- build-trace-layer [channel samples trigger time-div w h]
+  (let [{:keys [locked? period-samples]} trigger
+        aligned (when (and samples locked? period-samples (pos? period-samples))
+                  (aligned-trace-points samples period-samples w h time-div))
+        pts     (or aligned (when samples (samples->points samples w h)))]
+    (cond-> {:kind :trace
+             :channel channel
+             :locked? (boolean (and locked? aligned))}
+      samples (assoc :points pts))))
+
 (defn build
-  "Pure state → render-plan transform.
-
-   Required: {:config :readout}.
-   Optional: :samples (Float32Array, time-domain) → trace :points
-             :mag-db  (Float32Array, dB magnitudes) → spectrum :bars
-             :sample-rate (Hz) — required when :mag-db is provided
-             :viewport {:w :h :dpr} — defaults to 800×300 @1.0 DPR
-             :trigger {:locked? bool :period-samples double}
-               When :locked? is true and :period-samples > 0, the trace
-               is aligned to the most recent rising zero-cross with
-               sub-sample shift. Falls back to raw samples when no
-               crossing is found.
-
-   Layers always include grid, trace, spectrum, readout. Harmonics
-   layer appears when enabled in config."
-  [{:keys [config readout samples mag-db peak-mag-db sample-rate viewport trigger]}]
-  (let [{:keys [harmonics freq-scale db-scale fft-size axis-mode]} config
+  [{:keys [config readout samples extra-traces mag-db peak-mag-db sample-rate viewport trigger compact-override?]}]
+  (let [{:keys [harmonics freq-scale db-scale fft-size axis-mode display-mode]} config
         viewport (merge default-viewport viewport)
         {:keys [w h]} viewport
-        compact? (or (< w 240) (< h 110))
+        compact? (if (some? compact-override?)
+                   compact-override?
+                   (or (< w 240) (< h 110)))
         floor (:floor db-scale -100.0)
         grid-on? (not (false? (:grid-on? config)))
-        {:keys [locked? period-samples]} trigger
-        aligned (when (and samples locked? period-samples (pos? period-samples))
-                  (aligned-trace-points samples period-samples w h
-                                        (:time-div config 1.0)))
-        trace-points (or aligned (when samples (samples->points samples w h)))
-        trace-layer (cond-> {:kind :trace
-                             :locked? (boolean (and locked? aligned))}
-                      samples (assoc :points trace-points))
+        time-div (:time-div config 1.0)
+        show-trace?    (not= display-mode :spectrum)
+        show-spectrum? (not= display-mode :trace)
+        trace-layer (build-trace-layer 0 samples trigger time-div w h)
+        extra-trace-layers (mapv (fn [{:keys [channel samples trigger]}]
+                                   (build-trace-layer channel samples trigger time-div w h))
+                                 extra-traces)
         spectrum-layer (cond-> {:kind :spectrum}
-                         (and mag-db sample-rate)
+                         (and show-spectrum? mag-db sample-rate)
                          (assoc :bars (mag-db->bars mag-db sample-rate
                                                     (or fft-size 4096)
                                                     freq-scale floor w h)))
-        peak-spectrum-layer (when (and peak-mag-db sample-rate)
+        peak-spectrum-layer (when (and show-spectrum? peak-mag-db sample-rate)
                               {:kind :peak-spectrum
                                :bars (mag-db->bars peak-mag-db sample-rate
                                                    (or fft-size 4096)
@@ -318,7 +314,10 @@
                grid-on?            (conj {:kind :grid
                                           :v-divs (if compact? 4 8)
                                           :h-divs (if compact? 4 10)})
-               true                (conj trace-layer spectrum-layer)
+               show-trace?         (conj trace-layer)
+               (and show-trace? (seq extra-trace-layers))
+               (into extra-trace-layers)
+               show-spectrum?      (conj spectrum-layer)
                peak-spectrum-layer (conj peak-spectrum-layer)
                axis-labels-layer   (conj axis-labels-layer)
 

@@ -93,10 +93,17 @@
       (.lineTo ctx (+ x (/ bw 2.0)) y))
     (.stroke ctx)))
 
+(def default-channel-colors
+  ["#8f0" "#38bdf8" "#f59e0b" "#e879f9"])
+
+(defn- trace-style-for-channel [style ch]
+  (if (and ch (pos? ch))
+    (let [palette (or (:channel-colors style) default-channel-colors)
+          c       (nth palette (mod ch (count palette)))]
+      {:trace c :glow c})
+    style))
+
 (defn draw!
-  "Consume render-plan, issue canvas calls. Idempotent — calling with
-   the same plan twice produces the same call sequence. `style` overrides
-   keys of `default-style`."
   ([ctx plan] (draw! ctx plan nil))
   ([ctx {:keys [viewport layers]} style]
    (let [{:keys [w h dpr]} viewport
@@ -107,7 +114,7 @@
      (doseq [{:keys [kind] :as layer} layers]
        (case kind
          :grid          (draw-grid! ctx w h (:v-divs layer) (:h-divs layer) (:grid style))
-         :trace         (draw-trace! ctx (:points layer) style)
+         :trace         (draw-trace! ctx (:points layer) (trace-style-for-channel style (:channel layer)))
          :spectrum      (draw-spectrum! ctx (:bars layer) (:spectrum style))
          :peak-spectrum (draw-peak-spectrum! ctx (:bars layer) (:peak-hold style))
          :axis-labels   (draw-axis-labels! ctx h (:freq-labels layer) (:label style))

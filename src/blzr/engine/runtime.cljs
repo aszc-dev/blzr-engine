@@ -196,6 +196,14 @@
         (catch js/Error e
           (log/error :audio {:msg "Worklet create failed" :err e})))
 
+      (= type :scope)
+      (let [cat-node (catalog/node :scope)
+            handles  [:audio-in :in-2 :in-3 :in-4]
+            chs      (mapv (fn [_] (webaudio/create! ctx cat-node data)) handles)]
+        (.set nodes id (first chs))
+        (.set aux-nodes id (assoc (zipmap handles chs) :channels chs))
+        (log/info :audio {:msg "Created Multi-Channel Scope Node" :id id :channels (count chs)}))
+
       (and spec (:interface (catalog/node type)))
       (let [node (webaudio/create! ctx (catalog/node type) data)]
         (.set nodes id node)
@@ -319,6 +327,11 @@
               :playbackRate   (set! (.-playbackRate el) (double value))
               :preservesPitch (when (some? (.-preservesPitch el))
                                 (set! (.-preservesPitch el) (boolean value)))))
+
+          (and (= node-type :scope) (:interface cat-node))
+          (let [chs (or (:channels (.get aux-nodes id)) [node])]
+            (doseq [ch chs]
+              (webaudio/write! ctx ch cat-node param value)))
 
           (:interface cat-node)
           (when (= ::webaudio/rebuild (webaudio/write! ctx node cat-node param value))
@@ -450,6 +463,20 @@
                    (get aux effective-handle))]
     (or aux-node (.get nodes source-id))))
 
+(defn scope-analysers
+  [{:keys [nodes aux-nodes]} id]
+  (or (:channels (.get aux-nodes id))
+      (when-let [n (.get nodes id)] [n])))
+
+(defn- resolve-target-node
+  [{:keys [nodes aux-nodes]} target-id target-handle]
+  (let [aux (.get aux-nodes target-id)
+        k   (keyword (or (when (and target-handle (not= target-handle "")) target-handle)
+                         "audio-in"))]
+    (if-let [aux-tgt (when aux (get aux k))]
+      {:node aux-tgt :aux? true}
+      {:node (.get nodes target-id) :aux? false})))
+
 (defn- handle->index [indices handle]
   (when handle
     (let [k (keyword handle)]
@@ -464,7 +491,7 @@
    :target-handle target-handle})
 
 (defn connect!
-  [{:keys [nodes node-types edges node-specs] :as rt} {:keys [source-id target-id source-handle target-handle] :as edge}]
+  [{:keys [node-types edges node-specs] :as rt} {:keys [source-id target-id source-handle target-handle] :as edge}]
   (let [tgt-type (.get node-types target-id)]
     (if (and tgt-type (events/event-edge? node-specs tgt-type target-handle))
       (do
@@ -472,12 +499,12 @@
         (log/info :audio {:msg "Connected Event"
                           :from source-id :to target-id :handle target-handle}))
       (let [src (resolve-source-node rt source-id source-handle target-handle)
-            tgt (.get nodes target-id)]
+            {tgt :node aux-tgt? :aux?} (resolve-target-node rt target-id target-handle)]
         (if (and src tgt)
           (try
             (let [handle-name (name (or target-handle "audio-in"))
-                  prop (gobj/get tgt handle-name)
-                  worklet-param (when (exists? (.-parameters tgt))
+                  prop (when-not aux-tgt? (gobj/get tgt handle-name))
+                  worklet-param (when (and (not aux-tgt?) (exists? (.-parameters tgt)))
                                   (.get (.-parameters tgt) handle-name))
                   target-param (or prop worklet-param)
 
@@ -486,7 +513,7 @@
                   tgt-spec (get node-specs tgt-type)
                   output-idx (when src-spec
                                (handle->index (:output-indices src-spec) source-handle))
-                  input-idx (when tgt-spec
+                  input-idx (when (and (not aux-tgt?) tgt-spec)
                               (handle->index (:input-indices tgt-spec) target-handle))]
 
               (cond
@@ -518,23 +545,23 @@
           (log/warn :audio {:msg "Missing nodes for connection"}))))))
 
 (defn disconnect!
-  [{:keys [nodes node-types edges node-specs] :as rt} {:keys [source-id target-id source-handle target-handle] :as edge}]
+  [{:keys [node-types edges node-specs] :as rt} {:keys [source-id target-id source-handle target-handle] :as edge}]
   (let [tgt-type (.get node-types target-id)]
     (swap! edges disj (edge-record edge))
     (when-not (and tgt-type (events/event-edge? node-specs tgt-type target-handle))
       (let [src (resolve-source-node rt source-id source-handle target-handle)
-            tgt (.get nodes target-id)]
+            {tgt :node aux-tgt? :aux?} (resolve-target-node rt target-id target-handle)]
         (when (and src tgt)
           (try
             (let [src-spec (get node-specs (.get node-types source-id))
                   tgt-spec (get node-specs tgt-type)
                   output-idx (when src-spec
                                (handle->index (:output-indices src-spec) source-handle))
-                  input-idx (when tgt-spec
+                  input-idx (when (and (not aux-tgt?) tgt-spec)
                               (handle->index (:input-indices tgt-spec) target-handle))]
 
               (cond
-                (and target-handle (not= target-handle "audio-in") (nil? input-idx))
+                (and (not aux-tgt?) target-handle (not= target-handle "audio-in") (nil? input-idx))
                 (if-let [param (get-audio-param tgt target-handle)]
                   (.disconnect src param)
                   (log/warn :audio {:msg "Parameter to disconnect doesn't exist" :param target-handle}))

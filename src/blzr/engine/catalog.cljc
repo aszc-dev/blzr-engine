@@ -85,6 +85,7 @@
            :category :output
            :capability "Analyzes incoming signal data for oscilloscope and spectrum visualization."
            :visual {:kind :scope :rows 4}
+           :inputs [:audio-in :in-2 :in-3 :in-4]
            :members {:fftSize               {:label "FFT"}
                      :minDecibels           {:label "Min dB"}
                      :maxDecibels           {:label "Max dB"}
