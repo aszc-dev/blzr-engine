@@ -23,6 +23,7 @@
    :smoothing-ms 150
    :peak-hold? true
    :time-div 1.0
+   :y-scale 1.0
    :freq-scale {:min-hz 20 :max-hz 20000 :log? true}
    :db-scale {:floor -100 :ref :peak-fullscale}
    :harmonics {:enabled? false :f0 440.0 :count 8 :source :auto}
@@ -135,24 +136,27 @@
 
 (defn samples->points
   "Time-domain Float32Array → vector of [x y] pixel pairs. Downsamples
-   to ≤w columns; amplitude -1..1 maps to y in [h, 0]."
-  [^js/Float32Array samples w h]
-  (when samples
-    (let [n (.-length samples)
-          cols (js/Math.min n w)]
-      (if (zero? cols)
-        []
-        (let [stride (/ n cols)
-              half-h (* 0.5 h)]
-          (loop [i 0
-                 out (transient [])]
-            (if (>= i cols)
-              (persistent! out)
-              (let [idx (js/Math.floor (* i stride))
-                    amp (aget samples idx)
-                    x (* w (/ i cols))
-                    y (- half-h (* half-h amp))]
-                (recur (inc i) (conj! out [x y]))))))))))
+   to ≤w columns; amplitude -y-scale..y-scale maps to y in [h, 0]."
+  ([^js/Float32Array samples w h]
+   (samples->points samples w h 1.0))
+  ([^js/Float32Array samples w h y-scale]
+   (when samples
+     (let [n (.-length samples)
+           cols (js/Math.min n w)]
+       (if (zero? cols)
+         []
+         (let [stride (/ n cols)
+               half-h (* 0.5 h)
+               inv-scale (/ 1.0 (max 1e-6 (double (or y-scale 1.0))))]
+           (loop [i 0
+                  out (transient [])]
+             (if (>= i cols)
+               (persistent! out)
+               (let [idx (js/Math.floor (* i stride))
+                     amp (aget samples idx)
+                     x (* w (/ i cols))
+                     y (- half-h (* half-h amp inv-scale))]
+                 (recur (inc i) (conj! out [x y])))))))))))
 
 (defn- lerp-sample
   "Linear interpolation at fractional sample index. Out-of-bounds reads
@@ -191,41 +195,42 @@
    Returns nil when no qualifying zero-cross exists or when the buffer
    is too short to display at least one full period (sub-DC regime)."
   ([^js/Float32Array samples period-samples w h]
-   (aligned-trace-points samples period-samples w h 1.0))
+   (aligned-trace-points samples period-samples w h 1.0 1.0))
   ([^js/Float32Array samples period-samples w h time-div]
-  (when (and samples period-samples (pos? period-samples))
-    (let [n (.-length samples)
-          period (double period-samples)
-          available (- n period)
-          fit-periods (/ available period)
-          td (max 0.01 (or time-div 1.0))
-          periods (js/Math.min (* display-periods td) fit-periods)
-          display-samples (* periods period)
-          display-int (js/Math.ceil display-samples)]
-      (when (and (pos? display-int)
-                 (>= periods 1.0)
-                 (> n display-int))
-        (let [end-idx (- n display-int 1)
-              search-window (js/Math.min (inc end-idx)
-                                         (js/Math.ceil period))
-              zc (trig/find-rising-zero-cross samples search-window end-idx)]
-          (when zc
-            (let [{:keys [i frac]} zc
-                  start-pos (+ i frac)
-                  cols (js/Math.min display-int w)
-                  ;; Map pixel-column k → fractional sample position;
-                  ;; linear interp for sub-sample accuracy.
-                  step-samples (/ display-samples cols)
-                  half-h (* 0.5 h)]
-              (loop [k 0
-                     out (transient [])]
-                (if (>= k cols)
-                  (persistent! out)
-                  (let [pos (+ start-pos (* k step-samples))
-                        amp (lerp-sample samples pos)
-                        x (* w (/ k cols))
-                        y (- half-h (* half-h amp))]
-                    (recur (inc k) (conj! out [x y])))))))))))))
+   (aligned-trace-points samples period-samples w h time-div 1.0))
+  ([^js/Float32Array samples period-samples w h time-div y-scale]
+   (when (and samples period-samples (pos? period-samples))
+     (let [n (.-length samples)
+           period (double period-samples)
+           available (- n period)
+           fit-periods (/ available period)
+           td (max 0.01 (or time-div 1.0))
+           periods (js/Math.min (* display-periods td) fit-periods)
+           display-samples (* periods period)
+           display-int (js/Math.ceil display-samples)]
+       (when (and (pos? display-int)
+                  (>= periods 1.0)
+                  (> n display-int))
+         (let [end-idx (- n display-int 1)
+               search-window (js/Math.min (inc end-idx)
+                                          (js/Math.ceil period))
+               zc (trig/find-rising-zero-cross samples search-window end-idx)]
+           (when zc
+             (let [{:keys [i frac]} zc
+                   start-pos (+ i frac)
+                   cols (js/Math.min display-int w)
+                   step-samples (/ display-samples cols)
+                   half-h (* 0.5 h)
+                   inv-scale (/ 1.0 (max 1e-6 (double (or y-scale 1.0))))]
+               (loop [k 0
+                      out (transient [])]
+                 (if (>= k cols)
+                   (persistent! out)
+                   (let [pos (+ start-pos (* k step-samples))
+                         amp (lerp-sample samples pos)
+                         x (* w (/ k cols))
+                         y (- half-h (* half-h amp inv-scale))]
+                     (recur (inc k) (conj! out [x y])))))))))))))
 
 (defn mag-db->bars
   "Spectrum magnitudes (dB) → vector of [x y bar-w bar-h] tuples.
@@ -266,18 +271,37 @@
        (when note (str "  " note (when cents (str " " (int cents) "¢"))))
        (when peak-db (str "  " (.toFixed peak-db 1) " dBFS"))))
 
-(defn- build-trace-layer [channel samples trigger time-div w h]
+(defn- buf-peak-abs [^js/Float32Array buf]
+  (if-not buf
+    0.0
+    (let [n (.-length buf)]
+      (loop [i 0 m 0.0]
+        (if (>= i n)
+          m
+          (let [v (js/Math.abs (aget buf i))]
+            (recur (inc i) (if (> v m) v m))))))))
+
+(defn resolve-y-scale [y-scale samples extra-traces]
+  (if (= :auto y-scale)
+    (let [peak (reduce (fn [acc {:keys [samples]}]
+                         (max acc (buf-peak-abs samples)))
+                       (buf-peak-abs samples)
+                       extra-traces)]
+      (max 1.0 (* 1.1 peak)))
+    (max 1e-6 (double (or y-scale 1.0)))))
+
+(defn- build-trace-layer [channel samples trigger time-div y-scale w h]
   (let [{:keys [locked? period-samples]} trigger
         aligned (when (and samples locked? period-samples (pos? period-samples))
-                  (aligned-trace-points samples period-samples w h time-div))
-        pts     (or aligned (when samples (samples->points samples w h)))]
+                  (aligned-trace-points samples period-samples w h time-div y-scale))
+        pts     (or aligned (when samples (samples->points samples w h y-scale)))]
     (cond-> {:kind :trace
              :channel channel
              :locked? (boolean (and locked? aligned))}
       samples (assoc :points pts))))
 
 (defn build
-  [{:keys [config readout samples extra-traces mag-db peak-mag-db sample-rate viewport trigger compact-override?]}]
+  [{:keys [config readout samples extra-traces mag-db extra-spectra peak-mag-db sample-rate viewport trigger compact-override?]}]
   (let [{:keys [harmonics freq-scale db-scale fft-size axis-mode display-mode]} config
         viewport (merge default-viewport viewport)
         {:keys [w h]} viewport
@@ -287,17 +311,28 @@
         floor (:floor db-scale -100.0)
         grid-on? (not (false? (:grid-on? config)))
         time-div (:time-div config 1.0)
+        y-scale  (resolve-y-scale (:y-scale config 1.0) samples extra-traces)
         show-trace?    (not= display-mode :spectrum)
         show-spectrum? (not= display-mode :trace)
-        trace-layer (build-trace-layer 0 samples trigger time-div w h)
+        trace-layer (build-trace-layer 0 samples trigger time-div y-scale w h)
         extra-trace-layers (mapv (fn [{:keys [channel samples trigger]}]
-                                   (build-trace-layer channel samples trigger time-div w h))
+                                   (build-trace-layer channel samples trigger time-div y-scale w h))
                                  extra-traces)
-        spectrum-layer (cond-> {:kind :spectrum}
+        spectrum-layer (cond-> {:kind :spectrum :channel 0}
                          (and show-spectrum? mag-db sample-rate)
                          (assoc :bars (mag-db->bars mag-db sample-rate
                                                     (or fft-size 4096)
                                                     freq-scale floor w h)))
+        extra-spectrum-layers (when (and show-spectrum? sample-rate (seq extra-spectra))
+                                (into []
+                                      (keep (fn [{:keys [channel mag-db]}]
+                                              (when mag-db
+                                                {:kind :spectrum
+                                                 :channel channel
+                                                 :bars (mag-db->bars mag-db sample-rate
+                                                                     (or fft-size 4096)
+                                                                     freq-scale floor w h)})))
+                                      extra-spectra))
         peak-spectrum-layer (when (and show-spectrum? peak-mag-db sample-rate)
                               {:kind :peak-spectrum
                                :bars (mag-db->bars peak-mag-db sample-rate
@@ -310,6 +345,7 @@
                                            (or axis-mode :engineering)
                                            w)})]
     {:viewport viewport
+     :y-scale y-scale
      :layers (cond-> []
                grid-on?            (conj {:kind :grid
                                           :v-divs (if compact? 4 8)
@@ -318,6 +354,8 @@
                (and show-trace? (seq extra-trace-layers))
                (into extra-trace-layers)
                show-spectrum?      (conj spectrum-layer)
+               (seq extra-spectrum-layers)
+               (into extra-spectrum-layers)
                peak-spectrum-layer (conj peak-spectrum-layer)
                axis-labels-layer   (conj axis-labels-layer)
 

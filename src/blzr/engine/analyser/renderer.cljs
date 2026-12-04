@@ -66,11 +66,17 @@
       (set! (.-globalAlpha ctx) 1.0))
     (stroke-polyline! ctx points trace trace-width)))
 
-(defn- draw-spectrum! [ctx bars color]
-  (when (seq bars)
-    (set! (.-fillStyle ctx) color)
-    (doseq [[x y bw bh] bars]
-      (.fillRect ctx x y bw bh))))
+(defn- draw-spectrum!
+  ([ctx bars color] (draw-spectrum! ctx bars color 1.0))
+  ([ctx bars color alpha]
+   (when (seq bars)
+     (when (< alpha 1.0)
+       (set! (.-globalAlpha ctx) alpha))
+     (set! (.-fillStyle ctx) color)
+     (doseq [[x y bw bh] bars]
+       (.fillRect ctx x y bw bh))
+     (when (< alpha 1.0)
+       (set! (.-globalAlpha ctx) 1.0)))))
 
 (defn- draw-axis-labels! [ctx h freq-labels color]
   (when (seq freq-labels)
@@ -103,6 +109,12 @@
       {:trace c :glow c})
     style))
 
+(defn- spectrum-style-for-channel [style ch]
+  (if (and ch (pos? ch))
+    (let [palette (or (:channel-colors style) default-channel-colors)]
+      [(nth palette (mod ch (count palette))) 0.55])
+    [(:spectrum style) 1.0]))
+
 (defn draw!
   ([ctx plan] (draw! ctx plan nil))
   ([ctx {:keys [viewport layers]} style]
@@ -115,7 +127,8 @@
        (case kind
          :grid          (draw-grid! ctx w h (:v-divs layer) (:h-divs layer) (:grid style))
          :trace         (draw-trace! ctx (:points layer) (trace-style-for-channel style (:channel layer)))
-         :spectrum      (draw-spectrum! ctx (:bars layer) (:spectrum style))
+         :spectrum      (let [[c a] (spectrum-style-for-channel style (:channel layer))]
+                          (draw-spectrum! ctx (:bars layer) c a))
          :peak-spectrum (draw-peak-spectrum! ctx (:bars layer) (:peak-hold style))
          :axis-labels   (draw-axis-labels! ctx h (:freq-labels layer) (:label style))
          :harmonics     nil

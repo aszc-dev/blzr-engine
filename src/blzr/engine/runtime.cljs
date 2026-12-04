@@ -197,12 +197,22 @@
           (log/error :audio {:msg "Worklet create failed" :err e})))
 
       (= type :scope)
-      (let [cat-node (catalog/node :scope)
-            handles  [:audio-in :in-2 :in-3 :in-4]
-            chs      (mapv (fn [_] (webaudio/create! ctx cat-node data)) handles)]
-        (.set nodes id (first chs))
-        (.set aux-nodes id (assoc (zipmap handles chs) :channels chs))
-        (log/info :audio {:msg "Created Multi-Channel Scope Node" :id id :channels (count chs)}))
+      (let [cat-node  (catalog/node :scope)
+            out-gain  (.createGain ctx)
+            sink-gain (.createGain ctx)
+            ch0       (webaudio/create! ctx cat-node data)]
+        (set! (.-value (.-gain out-gain)) 1.0)
+        (set! (.-value (.-gain sink-gain)) 0.0)
+        (.connect sink-gain (.-destination ctx))
+        (.connect ch0 out-gain)
+        (.connect ch0 sink-gain)
+        (.set nodes id out-gain)
+        (.set aux-nodes id {:audio-in ch0
+                            :channels [ch0]
+                            :out-gain out-gain
+                            :sink-gain sink-gain
+                            :data data})
+        (log/info :audio {:msg "Created Multi-Channel Scope Node" :id id}))
 
       (and spec (:interface (catalog/node type)))
       (let [node (webaudio/create! ctx (catalog/node type) data)]
@@ -418,9 +428,17 @@
     (.delete nodes id))
 
   (when-let [aux (.get aux-nodes id)]
-    (let [spec (get node-specs (.get node-types id))]
-      (if (= :midi-cv (:category spec))
+    (let [node-type (.get node-types id)
+          spec (get node-specs node-type)]
+      (cond
+        (= :scope node-type)
+        (do (doseq [ch (:channels aux)] (stop-and-disconnect! ch))
+            (stop-and-disconnect! (:sink-gain aux)))
+
+        (= :midi-cv (:category spec))
         (doseq [[_ cs] aux] (stop-and-disconnect! cs))
+
+        :else
         (do (stop-and-disconnect! (:source aux))
             (when-let [stream (:stream aux)]
               (doseq [track (.getTracks stream)]
@@ -463,19 +481,59 @@
                    (get aux effective-handle))]
     (or aux-node (.get nodes source-id))))
 
+(defn- scope-handle-index [k]
+  (if (= k :audio-in)
+    1
+    (or (when-let [[_ n] (re-matches #"in-(\d+)" (name k))]
+          (js/parseInt n 10))
+        999)))
+
+(defn- ensure-scope-channel!
+  [{:keys [ctx aux-nodes]} target-id handle-kw]
+  (when-let [aux (.get aux-nodes target-id)]
+    (or (get aux handle-kw)
+        (when-let [out-gain (:out-gain aux)]
+          (let [cat-node (catalog/node :scope)
+                ch       (webaudio/create! ctx cat-node (:data aux))
+                _        (.connect ch out-gain)
+                _        (when-let [sink (:sink-gain aux)]
+                           (.connect ch sink))
+                next-aux (assoc aux handle-kw ch)
+                handles  (->> (keys next-aux)
+                              (remove #{:channels :out-gain :sink-gain :data})
+                              (sort-by scope-handle-index))
+                channels (mapv #(get next-aux %) handles)]
+            (.set aux-nodes target-id (assoc next-aux :channels channels))
+            ch)))))
+
 (defn scope-analysers
   [{:keys [nodes aux-nodes]} id]
   (or (:channels (.get aux-nodes id))
       (when-let [n (.get nodes id)] [n])))
 
+(defn set-scope-muted!
+  [{:keys [aux-nodes]} id muted?]
+  (when-let [out-gain (:out-gain (.get aux-nodes id))]
+    (set! (.-value (.-gain out-gain)) (if muted? 0.0 1.0))))
+
 (defn- resolve-target-node
-  [{:keys [nodes aux-nodes]} target-id target-handle]
-  (let [aux (.get aux-nodes target-id)
-        k   (keyword (or (when (and target-handle (not= target-handle "")) target-handle)
-                         "audio-in"))]
-    (if-let [aux-tgt (when aux (get aux k))]
-      {:node aux-tgt :aux? true}
-      {:node (.get nodes target-id) :aux? false})))
+  ([rt target-id target-handle]
+   (resolve-target-node rt target-id target-handle false))
+  ([{:keys [nodes aux-nodes node-types] :as rt} target-id target-handle create-scope-ch?]
+   (let [aux (.get aux-nodes target-id)
+         k   (keyword (or (when (and target-handle (not= target-handle "")) target-handle)
+                          "audio-in"))]
+     (cond
+       (and aux (get aux k))
+       {:node (get aux k) :aux? true}
+
+       (and create-scope-ch? (= :scope (.get node-types target-id)))
+       (if-let [ch (ensure-scope-channel! rt target-id k)]
+         {:node ch :aux? true}
+         {:node (.get nodes target-id) :aux? false})
+
+       :else
+       {:node (.get nodes target-id) :aux? false}))))
 
 (defn- handle->index [indices handle]
   (when handle
@@ -499,7 +557,7 @@
         (log/info :audio {:msg "Connected Event"
                           :from source-id :to target-id :handle target-handle}))
       (let [src (resolve-source-node rt source-id source-handle target-handle)
-            {tgt :node aux-tgt? :aux?} (resolve-target-node rt target-id target-handle)]
+            {tgt :node aux-tgt? :aux?} (resolve-target-node rt target-id target-handle true)]
         (if (and src tgt)
           (try
             (let [handle-name (name (or target-handle "audio-in"))
@@ -636,6 +694,9 @@
                     (try
                       (when (exists? (.-disconnect node)) (.disconnect node))
                       (catch js/Error _))))
+  (.forEach aux-nodes (fn [aux _id]
+                        (when-let [sink (:sink-gain aux)]
+                          (stop-and-disconnect! sink))))
   (.clear nodes)
   (.clear aux-nodes)
   (.clear node-types)

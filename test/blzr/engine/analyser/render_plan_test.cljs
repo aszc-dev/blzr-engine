@@ -441,3 +441,38 @@
   (is (nil? (rp/interval-name 0 10)))
   (is (nil? (rp/interval-name -1 10)))
   (is (nil? (rp/interval-name nil 10))))
+
+(deftest y-scale-scales-trace-and-auto-fits-hot-signals
+  (testing "Fixed y-scale 2.0 maps amp 2.0 to top (y=0) and amp 1.0 to h/4"
+    (let [buf (js/Float32Array. 16)]
+      (dotimes [i 16] (aset buf i 2.0))
+      (let [pts2 (rp/samples->points buf 16 200 2.0)
+            pts4 (rp/samples->points buf 16 200 4.0)]
+        (is (every? (fn [[_ y]] (= y 0.0)) pts2))
+        (is (every? (fn [[_ y]] (= y 50.0)) pts4)))))
+  (testing "Auto y-scale fits signals above ±1.0 inside [0, h] and floors at 1.0"
+    (let [hot (js/Float32Array. 16)
+          quiet (js/Float32Array. 16)]
+      (dotimes [i 16] (aset hot i 4.0) (aset quiet i 0.2))
+      (let [plan-hot (rp/build {:config (assoc (rp/default-config) :y-scale :auto)
+                                :readout (rp/default-readout)
+                                :samples hot
+                                :viewport {:w 16 :h 200 :dpr 1.0}})
+            pts-hot  (:points (first (filter #(= :trace (:kind %)) (:layers plan-hot))))]
+        (is (> (:y-scale plan-hot) 4.0))
+        (is (every? (fn [[_ y]] (and (>= y 0.0) (<= y 200.0))) pts-hot)))
+      (is (= 1.0 (rp/resolve-y-scale :auto quiet nil))))))
+
+(deftest build-emits-extra-spectra-for-additional-channels
+  (let [mag0 (js/Float32Array. 64)
+        mag1 (js/Float32Array. 64)]
+    (dotimes [k 64] (aset mag0 k -30.0) (aset mag1 k -40.0))
+    (let [plan (rp/build {:config (rp/default-config)
+                          :readout (rp/default-readout)
+                          :mag-db mag0
+                          :extra-spectra [{:channel 1 :mag-db mag1}]
+                          :sample-rate 44100})
+          spectra (filterv #(= :spectrum (:kind %)) (:layers plan))]
+      (is (= 2 (count spectra)))
+      (is (= [0 1] (mapv :channel spectra)))
+      (is (every? #(pos? (count (:bars %))) spectra)))))
