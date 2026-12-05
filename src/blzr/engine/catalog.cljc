@@ -32,7 +32,7 @@
   {:osc {:interface "OscillatorNode"
          :name "Oscillator"
          :category :source
-         :capability "Generates periodic waveforms for synthesis and modulation."
+         :capability "Periodic waveform: sine, square, sawtooth, triangle, or a custom wave from partial amplitudes."
          :visual {:kind :partials :rows 3}
          :members {:frequency    {:label "Freq" :min 0 :scale :log}
                    :detune       {:label "Detune" :min -4800 :max 4800}
@@ -42,13 +42,13 @@
    :amp {:interface "GainNode"
          :name "Gain"
          :category :effect
-         :capability "Controls signal amplitude and acts as a VCA stage for mixing, dynamics, and modulation targets."
+         :capability "Multiplies the input by Level."
          :members {:gain {:label "Level" :min 0 :max 10}}}
 
    :flt {:interface "BiquadFilterNode"
          :name "Filter"
          :category :effect
-         :capability "Shapes frequency content with resonant lowpass, highpass, bandpass, shelving, peaking, notch, and allpass modes."
+         :capability "Second-order filter: lowpass, highpass, bandpass, lowshelf, highshelf, peaking, notch or allpass."
          :visual {:kind :response :rows 3}
          :members {:frequency {:label "Cutoff" :scale :log}
                    :Q         {:label "Resonance" :min 0.0001 :max 1000 :scale :log}
@@ -59,7 +59,7 @@
    :dly {:interface "DelayNode"
          :name "Delay"
          :category :effect
-         :capability "Delays the incoming signal in time for echo, slapback, rhythmic repeats, and feedback networks."
+         :capability "Delays the input by Time, up to Max Time (set at creation, at most 10 s)."
          :create-args [5.0]
          :members {:delayTime    {:label "Time (s)" :default 0.3}
                    :maxDelayTime {:label "Max Time" :default 5.0 :min 0.01 :max 10.0}}}
@@ -67,7 +67,7 @@
    :comp {:interface "DynamicsCompressorNode"
           :name "Compressor"
           :category :effect
-          :capability "Reduces dynamic range by applying threshold-based compression with attack/release shaping."
+          :capability "Dynamics compressor with threshold, knee, ratio, attack and release; shows gain reduction."
           :visual {:kind :reduction :rows 1}
           :members {:threshold {:label "Thresh"}
                     :knee      {:label "Knee"}
@@ -78,13 +78,13 @@
    :panner {:interface "StereoPannerNode"
             :name "Stereo Panner"
             :category :effect
-            :capability "Positions a stereo signal across the left-right panorama."
+            :capability "Equal-power stereo panner."
             :members {:pan {:label "Pan"}}}
 
    :scope {:interface "AnalyserNode"
            :name "Oscilloscope"
            :category :output
-           :capability "Analyzes incoming signal data for oscilloscope and spectrum visualization."
+           :capability "Passes the input through and displays its waveform and spectrum."
            :visual {:kind :scope :rows 4}
            :inputs [:audio-in]
            :members {:fftSize               {:label "FFT"}
@@ -95,20 +95,20 @@
    :const {:interface "ConstantSourceNode"
            :name "Constant"
            :category :source
-           :capability "Generates a steady control or audio-rate value for modulation, biasing, and offsets."
+           :capability "Outputs a constant value."
            :members {:offset {:label "Value" :min -1000 :max 1000}}}
 
    :dist {:interface "WaveShaperNode"
           :name "Distortion"
           :category :effect
-          :capability "Applies non-linear waveshaping to add harmonic saturation, distortion, and timbral color."
+          :capability "Waveshaper with preset curves and optional oversampling."
           :members {:curve      {:label "Curve" :presets ["soft" "hard" "fuzz" "clean"] :default "soft"}
                     :oversample {:label "Oversamp"}}}
 
    :reverb {:interface "ConvolverNode"
             :name "Reverb"
             :category :effect
-            :capability "Applies convolution reverb using generated impulse responses."
+            :capability "Convolution reverb with generated impulse responses."
             :members {:normalize            {:label "Normalize" :default true}
                       :disableNormalization {:hidden? true}
                       :buffer               {:label "IR" :as :ir
@@ -117,7 +117,7 @@
    :sampler {:interface "AudioBufferSourceNode"
              :name "Sampler"
              :category :source
-             :capability "Plays buffer-based sampled audio with transport and pitch controls."
+             :capability "Plays a loaded audio file, with speed, detune, loop and trigger."
              :native-type nil
              :event-inputs {:trig :trigger}
              :visual {:kind :waveform :rows 3}
@@ -130,14 +130,14 @@
    :in {:interface "MediaStreamAudioSourceNode"
         :name "Audio Input"
         :category :source
-        :capability "Captures live audio from a system audio input device."
+        :capability "Audio from a system input device."
         :native-type nil
         :members {:mediaStream {:label "Device"}}}
 
    :split {:interface "ChannelSplitterNode"
            :name "Ch. Splitter"
            :category :routing
-           :capability "Splits a multichannel stream into separate channel outputs."
+           :capability "Splits a multichannel signal into one output per channel."
            :create-args [2]
            :outputs [:left :right]
            :output-indices {:left 0 :right 1}
@@ -146,7 +146,7 @@
    :merge {:interface "ChannelMergerNode"
            :name "Ch. Merger"
            :category :routing
-           :capability "Combines separate channel inputs into a single multichannel stream."
+           :capability "Combines its inputs into one multichannel signal, one channel per input."
            :create-args [2]
            :inputs [:left :right]
            :input-indices {:left 0 :right 1}
@@ -155,13 +155,13 @@
    :out {:interface "AudioDestinationNode"
          :name "Output"
          :category :output
-         :capability "Final audio destination routing signal to the speakers."
+         :capability "Sends its input to the audio output device."
          :outputs []}
 
    :pan3d {:interface "PannerNode"
            :name "3D Panner"
            :category :effect
-           :capability "Spatializes audio in 3D space with equal-power or HRTF panning, distance attenuation, and directional cones."
+           :capability "Positions the input in 3D space: equal-power or HRTF panning, distance attenuation and directional cones."
            :face [:panningModel :distanceModel :refDistance :rolloffFactor]
            :members {:positionX      {:label "Pos X" :min -10 :max 10}
                      :positionY      {:label "Pos Y" :min -10 :max 10}
@@ -181,14 +181,14 @@
    :iir {:interface "IIRFilterNode"
          :name "IIR Filter"
          :category :effect
-         :capability "Applies a general infinite impulse response filter defined by feedforward and feedback coefficients."
+         :capability "IIR filter defined by feedforward and feedback coefficients, set at creation."
          :members {:feedforward {:label "Feedfwd" :default [1.0]}
                    :feedback    {:label "Feedback" :default [1.0]}}}
 
    :media {:interface "MediaElementAudioSourceNode"
            :name "Media Element"
            :category :source
-           :capability "Streams audio from an HTML media element or audio URL into the graph."
+           :capability "Plays audio from a URL through an HTML media element."
            :members {:mediaElement {:label "Audio URL"}}
            :extra-members [{:name :playbackRate :label "Speed" :widget :number :type "double"
                             :default 1.0 :min 0.25 :max 4.0 :step 0.05
@@ -201,7 +201,7 @@
    :stream-out {:interface "MediaStreamAudioDestinationNode"
                 :name "Stream Out"
                 :category :output
-                :capability "Routes audio into a MediaStream for recording or WebRTC output."}})
+                :capability "Sends its input to a MediaStream, for recording or WebRTC."}})
 
 (defn- midi-spec->custom [spec capability]
   (cond-> {:name (:name spec)
@@ -229,7 +229,7 @@
 (def custom-nodes
   {:mul {:name "Multiply"
          :category :routing
-         :capability "Multiplies two signals for ring modulation, VCA scaling, and CV attenuation."
+         :capability "Multiplies two signals: a × b."
          :worklet-name "mul-processor"
          :inputs [:a]
          :outputs [:result]
@@ -237,7 +237,7 @@
 
    :add {:name "Sum"
          :category :routing
-         :capability "Adds two signals for mixing, offset biasing, and modulation summing."
+         :capability "Adds two signals: a + b."
          :worklet-name "add-processor"
          :inputs [:a]
          :outputs [:result]
@@ -245,7 +245,7 @@
 
    :env {:name "Envelope Follower"
          :category :routing
-         :capability "Rectifies and smooths an audio signal into a control-rate envelope for driving CV targets."
+         :capability "Envelope follower: rectifies and smooths the input, with attack and release."
          :worklet-name "env-follow-processor"
          :inputs [:audio-in]
          :outputs [:audio-out]
@@ -256,7 +256,7 @@
 
    :granular {:name "Granular"
               :category :source
-              :capability "Synthesizes textures by scrubbing and spraying overlapping audio grains."
+              :capability "Granular playback of a loaded sample: density, scan position, grain length and spray."
               :worklet-name "granular-processor"
               :worklet-options {:numberOfInputs 0 :outputChannelCount [2]}
               :inputs []
@@ -270,7 +270,7 @@
 
    :noise {:name "Noise"
            :category :source
-           :capability "Generates white, pink, or brown noise for percussion, textures, and modulation."
+           :capability "White, pink or brown noise."
            :worklet-name "noise-processor"
            :processor-options [:type]
            :inputs []
@@ -279,10 +279,10 @@
                       :enum ["white" "pink" "brown"] :default "white" :label "Color"}]}
 
    :midi (midi-spec->custom (:midi midi/midi-node-specs)
-                            "Converts incoming MIDI notes into pitch, gate, velocity, and pitch-bend CV signals.")
+                            "Converts MIDI notes into pitch, gate, velocity and pitch-bend signals.")
 
    :midi-cc (midi-spec->custom (:midi-cc midi/midi-node-specs)
-                               "Converts a MIDI Control Change stream into a normalized CV signal.")})
+                               "Converts one MIDI Control Change controller into a 0–1 signal.")})
 
 (defn- shipped? [m]
   (or (not (contains? m :support))
