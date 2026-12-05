@@ -53,7 +53,9 @@
    of the runtime. Works on a running context. A processor name can be
    registered only once per context, so a reloaded module needs a new one."
   [{:keys [ctx] :as rt} url]
-  (.then (.addModule (.-audioWorklet ctx) url) (constantly rt)))
+  (if-let [aw (and ctx (.-audioWorklet ctx))]
+    (.then (.addModule aw url) (constantly rt))
+    (js/Promise.reject (js/Error. "AudioWorklet API not available"))))
 
 (defn register-worklets!
   "Loads the built-in worklet modules from :worklet-base. Returns a Promise of
@@ -110,7 +112,7 @@
 
 (defn create-node!
   "Creates the Web Audio node for {:keys [id type data]} from its spec."
-  [{:keys [ctx nodes aux-nodes node-types node-data buffers node-specs]} {:keys [id type data]}]
+  [{:keys [ctx nodes aux-nodes node-types node-data buffers node-specs]} {:keys [id type data defer-stream?]}]
   (let [spec (get node-specs type)
         cached-buf (when (and buffers (#{:sampler :granular} type) (not (:buffer data)))
                      (.get buffers id))
@@ -141,18 +143,30 @@
       (let [gain (.createGain ctx)]
         (set! (.. gain -gain -value) 1.0)
         (.set nodes id gain)
-        (-> (webaudio/resolve-media-stream (:mediaStream data))
-            (.then (fn [stream]
-                     (if (= gain (.get nodes id))
-                       (let [source (js/MediaStreamAudioSourceNode. ctx #js {:mediaStream stream})]
-                         (.connect source gain)
-                         (.set aux-nodes id {:stream stream :source source})
-                         (log/info :audio {:msg "Audio input active" :id id :device (:mediaStream data)}))
-                       (doseq [track (.getTracks stream)]
-                         (.stop track)))))
-            (.catch (fn [err]
-                      (log/error :audio {:msg "Audio input access denied" :err err}))))
-        (log/info :audio {:msg "Created Audio Input Node (waiting for permission)" :id id}))
+        (if defer-stream?
+          (log/info :audio {:msg "Created Audio Input Node (deferred until user gesture)" :id id})
+          (do
+            (-> (webaudio/resolve-media-stream (:mediaStream data))
+                (.then (fn [stream]
+                         (js/setTimeout
+                          (fn []
+                            (if (= gain (.get nodes id))
+                              (try
+                                (let [source (js/MediaStreamAudioSourceNode. ctx #js {:mediaStream stream})]
+                                  (.connect source gain)
+                                  (.set aux-nodes id {:stream stream :source source})
+                                  (when (#{"suspended" "interrupted"} (.-state ctx))
+                                    (some-> (.resume ctx) (.catch (fn [_]))))
+                                  (log/info :audio {:msg "Audio input active" :id id :device (:mediaStream data)}))
+                                (catch js/Error err
+                                  (doseq [track (.getTracks stream)] (.stop track))
+                                  (log/error :audio {:msg "Audio input attach failed" :id id :err err})))
+                              (doseq [track (.getTracks stream)]
+                                (.stop track))))
+                          0)))
+                (.catch (fn [err]
+                          (log/error :audio {:msg "Audio input access denied" :err err}))))
+            (log/info :audio {:msg "Created Audio Input Node (waiting for permission)" :id id}))))
 
       (= type :media)
       (let [gain (.createGain ctx)]
@@ -687,6 +701,24 @@
 
 (defn has-node? [{:keys [nodes]} id] (.has nodes id))
 
+(defn- teardown-aux! [aux]
+  (when (map? aux)
+    (doseq [ch (:channels aux)] (stop-and-disconnect! ch))
+    (when-let [sink (:sink-gain aux)] (stop-and-disconnect! sink))
+    (when-let [src (:source aux)] (stop-and-disconnect! src))
+    (when-let [stream (:stream aux)]
+      (doseq [track (.getTracks stream)] (.stop track)))
+    (when-let [el (:element aux)]
+      (try
+        (.pause el)
+        (.removeAttribute el "src")
+        (.load el)
+        (catch js/Error _)))
+    (doseq [[k v] aux]
+      (when (and (not (#{:channels :sink-gain :out-gain :audio-in :data :source :stream :element} k))
+                 (some? v))
+        (stop-and-disconnect! v)))))
+
 (defn reset-graph!
   "Disconnects every live node and clears bookkeeping, leaving the context
    running. Used by the OSC patch-apply protocol between full teardown and
@@ -696,9 +728,7 @@
                     (try
                       (when (exists? (.-disconnect node)) (.disconnect node))
                       (catch js/Error _))))
-  (.forEach aux-nodes (fn [aux _id]
-                        (when-let [sink (:sink-gain aux)]
-                          (stop-and-disconnect! sink))))
+  (.forEach aux-nodes (fn [aux _id] (teardown-aux! aux)))
   (.clear nodes)
   (.clear aux-nodes)
   (.clear node-types)
@@ -716,6 +746,7 @@
                       (when (exists? (.-stop node)) (.stop node))
                       (when (exists? (.-disconnect node)) (.disconnect node))
                       (catch js/Error _))))
+  (.forEach aux-nodes (fn [aux _id] (teardown-aux! aux)))
   (.clear nodes)
   (.clear node-types)
   (.clear node-data)
@@ -743,8 +774,13 @@
 
 ;; ---- context lifecycle -----------------------------------------------
 
-(defn resume! [{:keys [ctx]}] (when (= (.-state ctx) "suspended") (.resume ctx)))
-(defn suspend! [{:keys [ctx]}] (when (= (.-state ctx) "running") (.suspend ctx)))
+(defn resume! [{:keys [ctx]}]
+  (when (and ctx (#{"suspended" "interrupted"} (.-state ctx)))
+    (some-> (.resume ctx) (.catch (fn [_])))))
+
+(defn suspend! [{:keys [ctx]}]
+  (when (and ctx (= (.-state ctx) "running"))
+    (some-> (.suspend ctx) (.catch (fn [_])))))
 
 (defn panic!
   [{:keys [ctx] :as rt}]
@@ -752,7 +788,7 @@
                           (try
                             (when (exists? (.-disconnect node)) (.disconnect node))
                             (catch js/Error _))))
-  (when (= (.-state ctx) "running") (.suspend ctx)))
+  (suspend! rt))
 
 ;; ---- tap access --------------------------------------------------------
 
