@@ -40,7 +40,7 @@
                    :periodicWave {:hidden? true}}}
 
    :amp {:interface "GainNode"
-         :name "Gain / VCA"
+         :name "Gain"
          :category :effect
          :capability "Controls signal amplitude and acts as a VCA stage for mixing, dynamics, and modulation targets."
          :members {:gain {:label "Level" :min 0 :max 10}}}
@@ -227,21 +227,21 @@
     (:event-inputs spec)  (assoc :event-inputs (:event-inputs spec))))
 
 (def custom-nodes
-  {:mul {:name "Multiply (*)"
+  {:mul {:name "Multiply"
          :category :routing
          :capability "Multiplies two signals for ring modulation, VCA scaling, and CV attenuation."
          :worklet-name "mul-processor"
          :inputs [:a]
          :outputs [:result]
-         :members [{:name :b :kind :attribute :widget :param :default 1 :min -1000 :max 1000 :label "Mod B"}]}
+         :members [{:name :b :kind :attribute :widget :param :default 1 :min -1000 :max 1000 :label "Factor"}]}
 
-   :add {:name "Add (+)"
+   :add {:name "Sum"
          :category :routing
          :capability "Adds two signals for mixing, offset biasing, and modulation summing."
          :worklet-name "add-processor"
          :inputs [:a]
          :outputs [:result]
-         :members [{:name :b :kind :attribute :widget :param :default 0 :min -1000 :max 1000 :label "Offset B"}]}
+         :members [{:name :b :kind :attribute :widget :param :default 0 :min -1000 :max 1000 :label "Offset"}]}
 
    :env {:name "Envelope Follower"
          :category :routing
@@ -264,7 +264,7 @@
               :members [{:name :density :kind :attribute :widget :param :default 20 :min 0 :max 200 :label "Density" :scale :log}
                         {:name :scan :kind :attribute :widget :param :default 0 :min 0 :max 1 :label "Scan"}
                         {:name :grainMs :kind :attribute :widget :param :default 80 :min 5 :max 500 :label "Grain ms"}
-                        {:name :scanSpray :kind :attribute :widget :param :default 0 :min 0 :max 2 :label "Scan Spr"}
+                        {:name :scanSpray :kind :attribute :widget :param :default 0 :min 0 :max 2 :label "Spray"}
                         {:name :panSpray :kind :attribute :widget :param :default 0 :min 0 :max 1 :label "Pan Spray"}
                         {:name :sample :kind :attribute :widget :object :label "Sample"}]}
 
