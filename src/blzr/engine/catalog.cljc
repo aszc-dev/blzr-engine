@@ -96,7 +96,7 @@
            :name "Constant"
            :category :source
            :capability "Outputs a constant value."
-           :members {:offset {:label "Value" :min -1000 :max 1000}}}
+           :members {:offset {:label "Value" :min :-nyquist :max :nyquist :scale :log}}}
 
    :dist {:interface "WaveShaperNode"
           :name "Distortion"
@@ -226,6 +226,11 @@
     (:event-outputs spec) (assoc :event-outputs (:event-outputs spec))
     (:event-inputs spec)  (assoc :event-inputs (:event-inputs spec))))
 
+;; The worklets declare `b` without bounds, so the AudioParam spans the float
+;; range like a native one; :min/:max are only how far the bar reaches.
+(def ^:private f32-max 3.4028235E38)
+(def ^:private f32-min (- f32-max))
+
 (def custom-nodes
   {:mul {:name "Multiply"
          :category :routing
@@ -233,7 +238,8 @@
          :worklet-name "mul-processor"
          :inputs [:a]
          :outputs [:result]
-         :members [{:name :b :kind :attribute :widget :param :default 1 :min -1000 :max 1000 :label "Factor"}]}
+         :members [{:name :b :kind :attribute :widget :param :default 1 :label "Factor"
+                    :min :-nyquist :max :nyquist :scale :log :spec-min f32-min :spec-max f32-max}]}
 
    :add {:name "Sum"
          :category :routing
@@ -241,7 +247,8 @@
          :worklet-name "add-processor"
          :inputs [:a]
          :outputs [:result]
-         :members [{:name :b :kind :attribute :widget :param :default 0 :min -1000 :max 1000 :label "Offset"}]}
+         :members [{:name :b :kind :attribute :widget :param :default 0 :label "Offset"
+                    :min :-nyquist :max :nyquist :scale :log :spec-min f32-min :spec-max f32-max}]}
 
    :env {:name "Envelope Follower"
          :category :routing
