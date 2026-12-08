@@ -39,6 +39,17 @@
                       (= :gate (:event-kind %)))
                 geom))))
 
+  (testing "clock exposes :hz and dual-mode :trig gate output"
+    (let [clock (catalog/node :clock)
+          rows  (catalog/output-rows clock {})
+          geom  (catalog/geometry clock {})]
+      (is (= :gate (events/event-output-kind clock :trig)))
+      (is (= [:hz :trig] (mapv :id rows)))
+      (is (some #(and (= :trig (:id %))
+                      (= :right (:side %))
+                      (= :gate (:event-kind %)))
+                geom))))
+
   (testing "active ADSR automation creates dynamic :param.gate handle"
     (let [amp  (catalog/node :amp)
           env  {:attack 0.01 :decay 0.1 :sustain 0.6 :release 0.2 :floor 0.0 :peak 1.0}

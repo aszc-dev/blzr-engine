@@ -157,11 +157,15 @@
 
       (= :midi-cv (:category spec))
       (let [div-mult (case (or (:division data) "1/4")
-                       "1/1"  0.25
-                       "1/2"  0.5
-                       "1/4"  1.0
-                       "1/8"  2.0
-                       "1/16" 4.0
+                       "1/1"   0.25
+                       "1/2"   0.5
+                       "1/2T"  0.75
+                       "1/4"   1.0
+                       "1/4T"  1.5
+                       "1/8"   2.0
+                       "1/8T"  3.0
+                       "1/16"  4.0
+                       "1/16T" 6.0
                        1.0)
             init-val (if (= type :clock)
                        (* (/ (double (or (:bpm data) 120)) 60.0) div-mult)

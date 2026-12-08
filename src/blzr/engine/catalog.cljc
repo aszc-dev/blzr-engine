@@ -293,18 +293,21 @@
 
    :clock {:name "Clock"
            :category :midi
-           :capability "Internal or external MIDI clock: outputs trigger pulses and rate CV (Hz) for tempo-syncing LFOs and samplers."
+           :capability "Internal or external MIDI clock: outputs trigger/gate pulses and rate CV (Hz) for tempo-syncing LFOs, envelopes and samplers."
            :inputs []
            :outputs []
-           :cv-outputs [:hz]
-           :event-outputs {:trig :trigger}
+           :cv-outputs [:hz :trig]
+           :event-outputs {:trig :gate}
            :output-labels {:hz "Hz" :trig "Trig"}
            :members [{:name :source :kind :attribute :widget :enum
                       :enum ["internal" "external"] :default "internal" :label "Source"}
                      {:name :bpm :kind :attribute :widget :number
-                      :default 120 :min 20 :max 300 :step 1 :label "BPM"}
+                      :default 120 :min 20 :max 300 :step 0.1 :label "BPM"}
                      {:name :division :kind :attribute :widget :enum
-                      :enum ["1/1" "1/2" "1/4" "1/8" "1/16"] :default "1/4" :label "Div"}
+                      :enum ["1/1" "1/2" "1/2T" "1/4" "1/4T" "1/8" "1/8T" "1/16" "1/16T"]
+                      :default "1/4" :label "Div"}
+                     {:name :trigLen :kind :attribute :widget :number
+                      :default 50 :min 5 :max 1000 :step 5 :label "Trig ms"}
                      {:name :running :kind :attribute :widget :bool
                       :default true :label "Run"}]}})
 
@@ -493,12 +496,23 @@
 (defn output-rows
   ([node] (output-rows node nil))
   ([node data]
-   (let [ev-outs (:event-outputs node)]
-     (mapv (fn [id]
-             (cond-> {:id    id
-                      :label (resolve-output-label node id data)}
-               (get ev-outs id) (assoc :event-kind (get ev-outs id))))
-           (:cv-outputs node)))))
+   (let [ev-outs (:event-outputs node)
+         cv-outs (vec (or (:cv-outputs node) []))
+         cv-set  (set cv-outs)
+         cv-rows (mapv (fn [id]
+                         (cond-> {:id    id
+                                  :label (resolve-output-label node id data)}
+                           (get ev-outs id) (assoc :event-kind (get ev-outs id))))
+                       cv-outs)
+         ev-only (into []
+                       (keep (fn [[id kind]]
+                               (when-not (cv-set id)
+                                 {:id          id
+                                  :label       (resolve-output-label node id data)
+                                  :event-kind  kind
+                                  :event-only? true})))
+                       ev-outs)]
+     (into cv-rows ev-only))))
 
 (defn handles
   ([node] (handles node nil))
@@ -586,11 +600,11 @@
                             :row row
                             :hit-size default-hit-size})
                          event-left)
-         right-hs  (mapv (fn [[row {:keys [id event-kind]}]]
+         right-hs  (mapv (fn [[row {:keys [id event-kind event-only?]}]]
                            (cond-> {:side :right
                                     :id id
                                     :type :source
-                                    :signal :cv
+                                    :signal (if event-only? :event :cv)
                                     :x (double cell-size)
                                     :y (row-center-y row)
                                     :row row
