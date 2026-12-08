@@ -289,7 +289,24 @@
                             "Converts MIDI notes into pitch, gate, velocity and pitch-bend signals.")
 
    :midi-cc (midi-spec->custom (:midi-cc midi/midi-node-specs)
-                               "Converts one MIDI Control Change controller into a 0–1 signal.")})
+                               "Converts one MIDI Control Change controller into a 0–1 signal.")
+
+   :clock {:name "Clock"
+           :category :midi
+           :capability "Internal or external MIDI clock: outputs trigger pulses and rate CV (Hz) for tempo-syncing LFOs and samplers."
+           :inputs []
+           :outputs []
+           :cv-outputs [:hz]
+           :event-outputs {:trig :trigger}
+           :output-labels {:hz "Hz" :trig "Trig"}
+           :members [{:name :source :kind :attribute :widget :enum
+                      :enum ["internal" "external"] :default "internal" :label "Source"}
+                     {:name :bpm :kind :attribute :widget :number
+                      :default 120 :min 20 :max 300 :step 1 :label "BPM"}
+                     {:name :division :kind :attribute :widget :enum
+                      :enum ["1/1" "1/2" "1/4" "1/8" "1/16"] :default "1/4" :label "Div"}
+                     {:name :running :kind :attribute :widget :bool
+                      :default true :label "Run"}]}})
 
 (defn- shipped? [m]
   (or (not (contains? m :support))

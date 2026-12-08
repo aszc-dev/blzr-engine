@@ -11,7 +11,7 @@
    [lambdaisland.glogi :as log]
    [goog.object :as gobj]))
 
-(defrecord Runtime [ctx nodes aux-nodes node-types node-data buffers edges timelines node-specs worklet-base worklets-ready?])
+(defrecord Runtime [ctx nodes aux-nodes node-types node-data buffers edges timelines node-specs worklet-base worklets-ready? master-bus-state])
 
 ;; ---- construction -----------------------------------------------------
 
@@ -34,7 +34,35 @@
                   :timelines (js/Map.)
                   :node-specs node-specs
                   :worklet-base worklet-base
-                  :worklets-ready? false})))
+                  :worklets-ready? false
+                  :master-bus-state (atom {:ctx nil :node nil :gain 1.0})})))
+
+(defn master-bus
+  [{:keys [ctx master-bus-state]}]
+  (when (and ctx (not= "closed" (.-state ctx)))
+    (let [{bus-ctx :ctx bus-node :node gain :gain} @master-bus-state]
+      (if (and bus-node (= ctx bus-ctx))
+        bus-node
+        (let [bus (.createGain ctx)]
+          (set! (.. bus -gain -value) (double (or gain 1.0)))
+          (.connect bus (.-destination ctx))
+          (swap! master-bus-state assoc :ctx ctx :node bus)
+          bus)))))
+
+(defn set-master-gain!
+  [{:keys [ctx master-bus-state]} gain]
+  (let [g (max 0.0 (min 1.0 (double gain)))]
+    (swap! master-bus-state assoc :gain g)
+    (let [{bus-ctx :ctx bus-node :node} @master-bus-state]
+      (when (and bus-node ctx (= ctx bus-ctx) (not= "closed" (.-state ctx)))
+        (let [param (.-gain bus-node)]
+          (if (= "running" (.-state ctx))
+            (.setTargetAtTime param g (.-currentTime ctx) 0.01)
+            (set! (.-value param) g)))))))
+
+(defn- master-bus-node?
+  [{:keys [master-bus-state]} node]
+  (and master-bus-state (identical? node (:node @master-bus-state))))
 
 (defn create-audio-context []
   (js/AudioContext.))
@@ -112,7 +140,7 @@
 
 (defn create-node!
   "Creates the Web Audio node for {:keys [id type data]} from its spec."
-  [{:keys [ctx nodes aux-nodes node-types node-data buffers node-specs]} {:keys [id type data defer-stream?]}]
+  [{:keys [ctx nodes aux-nodes node-types node-data buffers node-specs] :as rt} {:keys [id type data defer-stream?]}]
   (let [spec (get node-specs type)
         cached-buf (when (and buffers (#{:sampler :granular} type) (not (:buffer data)))
                      (.get buffers id))
@@ -124,19 +152,29 @@
     (cond
       (= type :out)
       (do
-        (.set nodes id (.-destination ctx))
+        (.set nodes id (master-bus rt))
         (log/info :audio {:msg "Registered Output Node" :id id}))
 
       (= :midi-cv (:category spec))
-      (let [make-cs (fn []
-                      (let [cs (.createConstantSource ctx)]
-                        (set! (.. cs -offset -value) 0)
-                        (.start cs)
-                        cs))
+      (let [div-mult (case (or (:division data) "1/4")
+                       "1/1"  0.25
+                       "1/2"  0.5
+                       "1/4"  1.0
+                       "1/8"  2.0
+                       "1/16" 4.0
+                       1.0)
+            init-val (if (= type :clock)
+                       (* (/ (double (or (:bpm data) 120)) 60.0) div-mult)
+                       0)
+            make-cs  (fn [v]
+                       (let [cs (.createConstantSource ctx)]
+                         (set! (.. cs -offset -value) v)
+                         (.start cs)
+                         cs))
             [_main-out & aux-outs] (:cv-outputs spec)]
-        (.set nodes id (make-cs))
+        (.set nodes id (make-cs init-val))
         (when (seq aux-outs)
-          (.set aux-nodes id (into {} (map (fn [k] [k (make-cs)]) aux-outs))))
+          (.set aux-nodes id (into {} (map (fn [k] [k (make-cs 0)]) aux-outs))))
         (log/info :audio {:msg "Created MIDI CV Node" :id id :type type}))
 
       (= type :in)
@@ -436,9 +474,10 @@
       (catch js/Error _))))
 
 (defn destroy-node!
-  [{:keys [nodes aux-nodes node-types node-data edges timelines node-specs]} id]
+  [{:keys [nodes aux-nodes node-types node-data edges timelines node-specs] :as rt} id]
   (when-let [node (.get nodes id)]
-    (stop-and-disconnect! node)
+    (when-not (master-bus-node? rt node)
+      (stop-and-disconnect! node))
     (.delete nodes id))
 
   (when-let [aux (.get aux-nodes id)]
@@ -723,11 +762,12 @@
   "Disconnects every live node and clears bookkeeping, leaving the context
    running. Used by the OSC patch-apply protocol between full teardown and
    :audio/restore-graph rebuild."
-  [{:keys [nodes aux-nodes node-types node-data edges timelines]}]
+  [{:keys [nodes aux-nodes node-types node-data edges timelines] :as rt}]
   (.forEach nodes (fn [node _id]
-                    (try
-                      (when (exists? (.-disconnect node)) (.disconnect node))
-                      (catch js/Error _))))
+                    (when-not (master-bus-node? rt node)
+                      (try
+                        (when (exists? (.-disconnect node)) (.disconnect node))
+                        (catch js/Error _)))))
   (.forEach aux-nodes (fn [aux _id] (teardown-aux! aux)))
   (.clear nodes)
   (.clear aux-nodes)
@@ -740,12 +780,16 @@
   "Stops and disconnects every live node, clears bookkeeping. Used for full
    teardown (test isolation / context close) — unlike reset-graph!, this also
    stops sources so nothing keeps playing after the context closes."
-  [{:keys [nodes aux-nodes node-types node-data buffers edges timelines]}]
+  [{:keys [nodes aux-nodes node-types node-data buffers edges timelines master-bus-state]}]
   (.forEach nodes (fn [node _id]
                     (try
                       (when (exists? (.-stop node)) (.stop node))
                       (when (exists? (.-disconnect node)) (.disconnect node))
                       (catch js/Error _))))
+  (when-let [bus (some-> master-bus-state deref :node)]
+    (stop-and-disconnect! bus))
+  (when master-bus-state
+    (reset! master-bus-state {:ctx nil :node nil :gain 1.0}))
   (.forEach aux-nodes (fn [aux _id] (teardown-aux! aux)))
   (.clear nodes)
   (.clear node-types)
@@ -785,11 +829,29 @@
 (defn panic!
   [{:keys [ctx] :as rt}]
   (.forEach (:nodes rt) (fn [node _id]
-                          (try
-                            (when (exists? (.-disconnect node)) (.disconnect node))
-                            (catch js/Error _))))
+                          (when-not (master-bus-node? rt node)
+                            (try
+                              (when (exists? (.-disconnect node)) (.disconnect node))
+                              (catch js/Error _)))))
   (suspend! rt))
 
 ;; ---- tap access --------------------------------------------------------
 
 (defn get-node [rt id] (.get (:nodes rt) id))
+
+(defn set-aux-param!
+  [{:keys [ctx aux-nodes]} {:keys [id aux-key value at]}]
+  (when-let [aux (.get aux-nodes id)]
+    (when-let [node (get aux aux-key)]
+      (when-let [param (.-offset node)]
+        (let [t (double (or at (when ctx (.-currentTime ctx)) 0.0))
+              v (double value)]
+          (if (and ctx (= "running" (.-state ctx)) (nil? at))
+            (let [tc (case aux-key
+                       :gate       0.003
+                       :velocity   0.005
+                       :pitch-bend 0.008
+                       0.015)]
+              (.cancelScheduledValues param t)
+              (.setTargetAtTime param v t tc))
+            (.setValueAtTime param v t)))))))

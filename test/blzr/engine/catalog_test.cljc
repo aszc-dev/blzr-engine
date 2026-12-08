@@ -6,7 +6,7 @@
   (let [expected #{:osc :const :noise :sampler :in :media
                    :flt :amp :dly :dist :reverb :comp :panner :pan3d :iir
                    :mul :add :env :granular :split :merge :scope
-                   :midi :midi-cc :out :stream-out}]
+                   :midi :midi-cc :clock :out :stream-out}]
     (is (= expected (set (keys catalog/nodes))))))
 
 (deftest every-catalog-node-is-well-formed

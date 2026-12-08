@@ -248,3 +248,28 @@
     (rt/create-node! r {:id "s" :type :sampler :data {:loop true}})
     (is (identical? buf (.-buffer (rt/get-node r "s")))
         "recreated sampler restores cached buffer when app-db data omits :buffer")))
+
+(deftest master-bus-is-shared-and-survives-out-destroy-and-reset
+  (async done
+    (let [offline (js/OfflineAudioContext. 1 2048 44100)
+          r       (rt/create-runtime offline)
+          bus     (rt/master-bus r)]
+      (is (instance? js/GainNode bus))
+      (is (= 1 (.-numberOfOutputs bus)))
+      (rt/create-node! r {:id "out1" :type :out :data {}})
+      (rt/create-node! r {:id "out2" :type :out :data {}})
+      (is (identical? bus (rt/get-node r "out1")))
+      (is (identical? bus (rt/get-node r "out2")))
+      (rt/destroy-node! r "out1")
+      (rt/reset-graph! r)
+      (rt/set-master-gain! r 0.5)
+      (rt/mount! r {:nodes {"c"   {:type :const :data {:offset 1.0}}
+                            "out" {:type :out   :data {}}}
+                    :edges [{:source "c" :sourceHandle "audio-out" :target "out" :targetHandle "audio-in"}]})
+      (.then (.startRendering offline)
+             (fn [rendered]
+               (let [ch   (.getChannelData rendered 0)
+                     peak (areduce ch i m 0 (js/Math.max m (js/Math.abs (aget ch i))))]
+                 (is (< (js/Math.abs (- peak 0.5)) 0.02))
+                 (done)))
+             (fn [e] (is false (str e)) (done))))))

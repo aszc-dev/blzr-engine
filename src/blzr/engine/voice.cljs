@@ -1,17 +1,6 @@
 (ns blzr.engine.voice
-  "Pure MIDI voice allocation — data in, data out. No atoms, no audio, no
-   re-frame. The caller owns the voice state and calls `allocate`/`release`
-   for the decision (retrigger-same-note, free-slot-first,
-   oldest-timestamp-steal fallback).
-
-   `mount-voices` is the poly-strategy seam (:voicing/strategy from
-   blzr.engine.instrument.schema): :worklet instruments (e.g. a granular grain pool) own
-   polyphony internally, so allocation here is a no-op for them.
-   :graph-clone needs the incremental reconciler that doesn't exist yet —
-   declaring it now (vs. silently ignoring it) means an instrument that asks
-   for graph-clone poly gets a clear, catchable error instead of quietly
-   behaving like a single voice."
-  )
+  (:require [blzr.engine.reconcile :as reconcile]
+            [blzr.engine.runtime :as rt]))
 
 ;; A voice slot is identified by an opaque id (blzr uses node ids today).
 ;; State: {voice-id -> {:note int :active? bool :ts number}}
@@ -62,9 +51,102 @@
 (defmethod mount-voices :worklet [_rt _voicing _graph]
   {:strategy :worklet :voices :internal})
 
-(defmethod mount-voices :graph-clone [_rt voicing _graph]
-  (throw (ex-info "graph-clone polyphony needs the incremental reconciler (not implemented yet)"
-                  {:voicing voicing})))
+(defn- midi->freq [note]
+  (* 440.0 (js/Math.pow 2.0 (/ (- (double note) 69.0) 12.0))))
+
+(defn- template-nodes [graph]
+  (let [nodes (:nodes graph)]
+    (cond
+      (map? nodes) (map (fn [[id n]] (assoc n :id id)) nodes)
+      (sequential? nodes) nodes
+      :else [])))
+
+(defn- find-midi-node-id [graph]
+  (some (fn [n]
+          (when (= :midi (keyword (:type n)))
+            (:id n)))
+        (template-nodes graph)))
+
+(defn- voice-ids-for [midi-id n]
+  (let [base (or midi-id "voice")]
+    (mapv #(reconcile/clone-id base %) (range n))))
+
+(defmethod mount-voices :graph-clone [rt voicing graph]
+  (let [nodes (seq (template-nodes graph))]
+    (when-not nodes
+      (throw (ex-info "graph-clone polyphony requires a non-empty voice template graph"
+                      {:voicing voicing})))
+    (let [initial-n   (max 1 (long (or (:voicing/voices voicing) 1)))
+          midi-id     (find-midi-node-id graph)
+          ops         (reconcile/plan nil graph 0 initial-n)
+          template    (atom graph)
+          voice-count (atom initial-n)
+          voice-state (atom {})
+          midi-ref    (atom midi-id)]
+      (when rt
+        (reconcile/apply-plan! rt ops initial-n))
+      {:strategy   :graph-clone
+       :voices     (vec (range initial-n))
+       :voice-ids  (voice-ids-for midi-id initial-n)
+       :midi-node  midi-id
+       :ops        ops
+       :voicing    voicing
+       :state      voice-state
+       :note-on!   (fn note-on!
+                     ([note velocity] (note-on! note velocity (.now js/Date) nil))
+                     ([note velocity ts] (note-on! note velocity ts nil))
+                     ([note velocity ts at]
+                      (let [ids (voice-ids-for @midi-ref @voice-count)
+                            [chosen next-st] (allocate voicing @voice-state ids note ts)]
+                        (reset! voice-state next-st)
+                        (when (and rt chosen @midi-ref)
+                          (let [freq (midi->freq note)
+                                vel  (/ (double (or velocity 127)) 127.0)]
+                            (rt/set-param! rt (cond-> {:id chosen :param :offset :value freq}
+                                                (some? at) (assoc :at at)))
+                            (rt/set-aux-param! rt (cond-> {:id chosen :aux-key :gate :value 1.0}
+                                                    (some? at) (assoc :at at)))
+                            (rt/set-aux-param! rt (cond-> {:id chosen :aux-key :velocity :value vel}
+                                                    (some? at) (assoc :at at)))
+                            (rt/emit-event! rt (cond-> {:source-id chosen
+                                                        :source-handle :gate
+                                                        :kind :gate-on
+                                                        :velocity vel}
+                                                 (some? at) (assoc :at at)))))
+                        chosen)))
+       :note-off!  (fn note-off!
+                     ([note] (note-off! note nil))
+                     ([note at]
+                      (let [[released next-st] (release @voice-state note)]
+                        (reset! voice-state next-st)
+                        (when (and rt @midi-ref)
+                          (doseq [cid released]
+                            (rt/set-aux-param! rt (cond-> {:id cid :aux-key :gate :value 0.0}
+                                                    (some? at) (assoc :at at)))
+                            (rt/emit-event! rt (cond-> {:source-id cid
+                                                        :source-handle :gate
+                                                        :kind :gate-off}
+                                                 (some? at) (assoc :at at)))))
+                        (vec released))))
+       :reconcile! (fn reconcile!
+                     ([next-graph] (reconcile! next-graph @voice-count))
+                     ([next-graph next-n]
+                      (let [next-n (max 0 (long next-n))
+                            diff   (reconcile/plan @template next-graph @voice-count next-n)]
+                        (when rt
+                          (reconcile/apply-plan! rt diff next-n))
+                        (reset! template next-graph)
+                        (reset! voice-count next-n)
+                        (reset! midi-ref (find-midi-node-id next-graph))
+                        diff)))
+       :unmount!   (fn []
+                     (let [diff (reconcile/plan @template nil @voice-count 0)]
+                       (when rt
+                         (reconcile/apply-plan! rt diff 0))
+                       (reset! template nil)
+                       (reset! voice-count 0)
+                       (reset! voice-state {})
+                       diff))})))
 
 (defmethod mount-voices :default [_rt _voicing _graph]
   {:strategy :none :voices :single})
