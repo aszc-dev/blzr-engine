@@ -35,7 +35,24 @@
                   :node-specs node-specs
                   :worklet-base worklet-base
                   :worklets-ready? false
-                  :master-bus-state (atom {:ctx nil :node nil :gain 1.0})})))
+                  :master-bus-state (atom {:ctx nil :node nil :gain 1.0})
+                  :batch-start (atom nil)})))
+
+(defn begin-batch!
+  "Opens a batch: every source created until `end-batch!` starts at one
+   context time, `lead-s` from now, so a rebuilt graph starts in phase however
+   long its construction takes. Returns that start time."
+  [{:keys [ctx batch-start]} lead-s]
+  (when (and ctx batch-start)
+    (reset! batch-start (+ (.-currentTime ctx) lead-s))))
+
+(defn end-batch! [{:keys [batch-start]}]
+  (some-> batch-start (reset! nil)))
+
+(defn batch-start
+  "The open batch's start time, or nil."
+  [{:keys [batch-start]}]
+  (some-> batch-start deref))
 
 (defn master-bus
   [{:keys [ctx master-bus-state]}]
@@ -118,7 +135,7 @@
               :audio-param (when-let [p (gobj/get node param-name)] (set! (.-value p) val))
               (:enum :bool :number) (gobj/set node param-name val)
               nil))
-          (when (exists? (.-start node)) (.start node))
+          (when (exists? (.-start node)) (webaudio/start! node))
           node))
       (do (log/error :audio {:msg "Unknown WebAudio factory" :method factory-method-name})
           nil))))
@@ -141,147 +158,148 @@
 (defn create-node!
   "Creates the Web Audio node for {:keys [id type data]} from its spec."
   [{:keys [ctx nodes aux-nodes node-types node-data buffers node-specs] :as rt} {:keys [id type data defer-stream?]}]
-  (let [spec (get node-specs type)
-        cached-buf (when (and buffers (#{:sampler :granular} type) (not (:buffer data)))
-                     (.get buffers id))
-        data (cond-> (or data {})
-               cached-buf (assoc :buffer cached-buf))]
-    (.set node-types id type)
-    (.set node-data id data)
+  (binding [webaudio/*start-at* (batch-start rt)]
+    (let [spec (get node-specs type)
+          cached-buf (when (and buffers (#{:sampler :granular} type) (not (:buffer data)))
+                       (.get buffers id))
+          data (cond-> (or data {})
+                 cached-buf (assoc :buffer cached-buf))]
+      (.set node-types id type)
+      (.set node-data id data)
 
-    (cond
-      (= type :out)
-      (do
-        (.set nodes id (master-bus rt))
-        (log/info :audio {:msg "Registered Output Node" :id id}))
+      (cond
+        (= type :out)
+        (do
+          (.set nodes id (master-bus rt))
+          (log/info :audio {:msg "Registered Output Node" :id id}))
 
-      (= :midi-cv (:category spec))
-      (let [div-mult (case (or (:division data) "1/4")
-                       "1/1"   0.25
-                       "1/2"   0.5
-                       "1/2T"  0.75
-                       "1/4"   1.0
-                       "1/4T"  1.5
-                       "1/8"   2.0
-                       "1/8T"  3.0
-                       "1/16"  4.0
-                       "1/16T" 6.0
-                       1.0)
-            init-val (if (= type :clock)
-                       (* (/ (double (or (:bpm data) 120)) 60.0) div-mult)
-                       0)
-            make-cs  (fn [v]
-                       (let [cs (.createConstantSource ctx)]
-                         (set! (.. cs -offset -value) v)
-                         (.start cs)
-                         cs))
-            [_main-out & aux-outs] (:cv-outputs spec)]
-        (.set nodes id (make-cs init-val))
-        (when (seq aux-outs)
-          (.set aux-nodes id (into {} (map (fn [k] [k (make-cs 0)]) aux-outs))))
-        (log/info :audio {:msg "Created MIDI CV Node" :id id :type type}))
+        (= :midi-cv (:category spec))
+        (let [div-mult (case (or (:division data) "1/4")
+                         "1/1"   0.25
+                         "1/2"   0.5
+                         "1/2T"  0.75
+                         "1/4"   1.0
+                         "1/4T"  1.5
+                         "1/8"   2.0
+                         "1/8T"  3.0
+                         "1/16"  4.0
+                         "1/16T" 6.0
+                         1.0)
+              init-val (if (= type :clock)
+                         (* (/ (double (or (:bpm data) 120)) 60.0) div-mult)
+                         0)
+              make-cs  (fn [v]
+                         (let [cs (.createConstantSource ctx)]
+                           (set! (.. cs -offset -value) v)
+                           (webaudio/start! cs)
+                           cs))
+              [_main-out & aux-outs] (:cv-outputs spec)]
+          (.set nodes id (make-cs init-val))
+          (when (seq aux-outs)
+            (.set aux-nodes id (into {} (map (fn [k] [k (make-cs 0)]) aux-outs))))
+          (log/info :audio {:msg "Created MIDI CV Node" :id id :type type}))
 
-      (= type :in)
-      (let [gain (.createGain ctx)]
-        (set! (.. gain -gain -value) 1.0)
-        (.set nodes id gain)
-        (if defer-stream?
-          (log/info :audio {:msg "Created Audio Input Node (deferred until user gesture)" :id id})
-          (do
-            (-> (webaudio/resolve-media-stream (:mediaStream data))
-                (.then (fn [stream]
-                         (js/setTimeout
-                          (fn []
-                            (if (= gain (.get nodes id))
-                              (try
-                                (let [source (js/MediaStreamAudioSourceNode. ctx #js {:mediaStream stream})]
-                                  (.connect source gain)
-                                  (.set aux-nodes id {:stream stream :source source})
-                                  (when (#{"suspended" "interrupted"} (.-state ctx))
-                                    (some-> (.resume ctx) (.catch (fn [_]))))
-                                  (log/info :audio {:msg "Audio input active" :id id :device (:mediaStream data)}))
-                                (catch js/Error err
-                                  (doseq [track (.getTracks stream)] (.stop track))
-                                  (log/error :audio {:msg "Audio input attach failed" :id id :err err})))
-                              (doseq [track (.getTracks stream)]
-                                (.stop track))))
-                          0)))
-                (.catch (fn [err]
-                          (log/error :audio {:msg "Audio input access denied" :err err}))))
-            (log/info :audio {:msg "Created Audio Input Node (waiting for permission)" :id id}))))
+        (= type :in)
+        (let [gain (.createGain ctx)]
+          (set! (.. gain -gain -value) 1.0)
+          (.set nodes id gain)
+          (if defer-stream?
+            (log/info :audio {:msg "Created Audio Input Node (deferred until user gesture)" :id id})
+            (do
+              (-> (webaudio/resolve-media-stream (:mediaStream data))
+                  (.then (fn [stream]
+                           (js/setTimeout
+                            (fn []
+                              (if (= gain (.get nodes id))
+                                (try
+                                  (let [source (js/MediaStreamAudioSourceNode. ctx #js {:mediaStream stream})]
+                                    (.connect source gain)
+                                    (.set aux-nodes id {:stream stream :source source})
+                                    (when (#{"suspended" "interrupted"} (.-state ctx))
+                                      (some-> (.resume ctx) (.catch (fn [_]))))
+                                    (log/info :audio {:msg "Audio input active" :id id :device (:mediaStream data)}))
+                                  (catch js/Error err
+                                    (doseq [track (.getTracks stream)] (.stop track))
+                                    (log/error :audio {:msg "Audio input attach failed" :id id :err err})))
+                                (doseq [track (.getTracks stream)]
+                                  (.stop track))))
+                            0)))
+                  (.catch (fn [err]
+                            (log/error :audio {:msg "Audio input access denied" :err err}))))
+              (log/info :audio {:msg "Created Audio Input Node (waiting for permission)" :id id}))))
 
-      (= type :media)
-      (let [gain (.createGain ctx)]
-        (set! (.. gain -gain -value) 1.0)
-        (.set nodes id gain)
-        (when-let [media-input (:mediaElement data)]
-          (try
-            (let [el (webaudio/resolve-value "HTMLMediaElement" media-input ctx)]
-              (when (and el (exists? js/HTMLMediaElement) (instance? js/HTMLMediaElement el))
-                (set! (.-loop el) (boolean (:loop data)))
-                (set! (.-playbackRate el) (double (or (:playbackRate data) 1.0)))
-                (when (some? (.-preservesPitch el))
-                  (set! (.-preservesPitch el)
-                        (if (contains? data :preservesPitch) (boolean (:preservesPitch data)) true)))
-                (let [source (js/MediaElementAudioSourceNode. ctx #js {:mediaElement el})]
-                  (.connect source gain)
-                  (.set aux-nodes id {:element el :source source})
-                  (when (not= false (:playing? data))
-                    (when-let [p (.play el)]
-                      (.catch p (fn [err]
-                                  (log/warn :audio {:msg "Media playback failed" :id id :err err}))))))))
-            (catch js/Error e
-              (log/error :audio {:msg "Media element create failed" :id id :err e}))))
-        (log/info :audio {:msg "Created Media Node" :id id}))
+        (= type :media)
+        (let [gain (.createGain ctx)]
+          (set! (.. gain -gain -value) 1.0)
+          (.set nodes id gain)
+          (when-let [media-input (:mediaElement data)]
+            (try
+              (let [el (webaudio/resolve-value "HTMLMediaElement" media-input ctx)]
+                (when (and el (exists? js/HTMLMediaElement) (instance? js/HTMLMediaElement el))
+                  (set! (.-loop el) (boolean (:loop data)))
+                  (set! (.-playbackRate el) (double (or (:playbackRate data) 1.0)))
+                  (when (some? (.-preservesPitch el))
+                    (set! (.-preservesPitch el)
+                          (if (contains? data :preservesPitch) (boolean (:preservesPitch data)) true)))
+                  (let [source (js/MediaElementAudioSourceNode. ctx #js {:mediaElement el})]
+                    (.connect source gain)
+                    (.set aux-nodes id {:element el :source source})
+                    (when (not= false (:playing? data))
+                      (when-let [p (.play el)]
+                        (.catch p (fn [err]
+                                    (log/warn :audio {:msg "Media playback failed" :id id :err err}))))))))
+              (catch js/Error e
+                (log/error :audio {:msg "Media element create failed" :id id :err e}))))
+          (log/info :audio {:msg "Created Media Node" :id id}))
 
-      (:worklet-name spec)
-      (try
-        (let [proc-opts (when-let [ks (seq (:processor-options spec))]
-                          (into {} (map (fn [k] [k (get data k (get-in spec [:params k :default]))])) ks))
-              opts (cond-> (or (:worklet-options spec) {})
-                     proc-opts (assoc :processorOptions proc-opts))
-              n (js/AudioWorkletNode. ctx (:worklet-name spec) (clj->js opts))]
-          (doseq [[k v] (:params spec)]
-            (let [val (get data k (:default v))
-                  p (.get (.-parameters n) (name k))]
-              (when p (set! (.-value p) val))))
-          (when (and (= type :granular) (:buffer data))
-            (granular/load-sample! n (audio-buffer->mono (:buffer data)) (.-length (:buffer data))))
-          (.set nodes id n)
-          (log/info :audio {:msg "Created Operator Node" :type type}))
-        (catch js/Error e
-          (log/error :audio {:msg "Worklet create failed" :err e})))
+        (:worklet-name spec)
+        (try
+          (let [proc-opts (when-let [ks (seq (:processor-options spec))]
+                            (into {} (map (fn [k] [k (get data k (get-in spec [:params k :default]))])) ks))
+                opts (cond-> (or (:worklet-options spec) {})
+                       proc-opts (assoc :processorOptions proc-opts))
+                n (js/AudioWorkletNode. ctx (:worklet-name spec) (clj->js opts))]
+            (doseq [[k v] (:params spec)]
+              (let [val (get data k (:default v))
+                    p (.get (.-parameters n) (name k))]
+                (when p (set! (.-value p) val))))
+            (when (and (= type :granular) (:buffer data))
+              (granular/load-sample! n (audio-buffer->mono (:buffer data)) (.-length (:buffer data))))
+            (.set nodes id n)
+            (log/info :audio {:msg "Created Operator Node" :type type}))
+          (catch js/Error e
+            (log/error :audio {:msg "Worklet create failed" :err e})))
 
-      (= type :scope)
-      (let [cat-node  (catalog/node :scope)
-            out-gain  (.createGain ctx)
-            sink-gain (.createGain ctx)
-            ch0       (webaudio/create! ctx cat-node data)]
-        (set! (.-value (.-gain out-gain)) 1.0)
-        (set! (.-value (.-gain sink-gain)) 0.0)
-        (.connect sink-gain (.-destination ctx))
-        (.connect ch0 out-gain)
-        (.connect ch0 sink-gain)
-        (.set nodes id out-gain)
-        (.set aux-nodes id {:audio-in ch0
-                            :channels [ch0]
-                            :out-gain out-gain
-                            :sink-gain sink-gain
-                            :data data})
-        (log/info :audio {:msg "Created Multi-Channel Scope Node" :id id}))
+        (= type :scope)
+        (let [cat-node  (catalog/node :scope)
+              out-gain  (.createGain ctx)
+              sink-gain (.createGain ctx)
+              ch0       (webaudio/create! ctx cat-node data)]
+          (set! (.-value (.-gain out-gain)) 1.0)
+          (set! (.-value (.-gain sink-gain)) 0.0)
+          (.connect sink-gain (.-destination ctx))
+          (.connect ch0 out-gain)
+          (.connect ch0 sink-gain)
+          (.set nodes id out-gain)
+          (.set aux-nodes id {:audio-in ch0
+                              :channels [ch0]
+                              :out-gain out-gain
+                              :sink-gain sink-gain
+                              :data data})
+          (log/info :audio {:msg "Created Multi-Channel Scope Node" :id id}))
 
-      (and spec (:interface (catalog/node type)))
-      (let [node (webaudio/create! ctx (catalog/node type) data)]
-        (.set nodes id node)
-        (log/info :audio {:msg "Created Generic Node" :type type}))
+        (and spec (:interface (catalog/node type)))
+        (let [node (webaudio/create! ctx (catalog/node type) data)]
+          (.set nodes id node)
+          (log/info :audio {:msg "Created Generic Node" :type type}))
 
-      spec
-      (when-let [node (create-legacy-native-node! ctx spec data)]
-        (.set nodes id node)
-        (log/info :audio {:msg "Created Generic Node" :type type}))
+        spec
+        (when-let [node (create-legacy-native-node! ctx spec data)]
+          (.set nodes id node)
+          (log/info :audio {:msg "Created Generic Node" :type type}))
 
-      :else
-      (log/error :audio {:msg "No spec found for node type" :type type}))))
+        :else
+        (log/error :audio {:msg "No spec found for node type" :type type})))))
 
 (defn get-audio-param [node param-name]
   (let [prop (when node (gobj/get node param-name))

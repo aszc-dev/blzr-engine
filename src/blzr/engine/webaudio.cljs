@@ -8,6 +8,18 @@
 (def ^:private scheduled-interfaces
   #{"OscillatorNode" "ConstantSourceNode"})
 
+(def ^:dynamic *start-at*
+  "Context time at which sources created now start, or nil to start them at
+   once. A runtime batch binds it so a whole graph starts in phase."
+  nil)
+
+(defn start!
+  "Starts a scheduled source at `*start-at*`, or at once when it is unbound."
+  [node]
+  (if-some [t *start-at*]
+    (.start node t)
+    (.start node)))
+
 (defn make-distortion-curve [curve-type]
   (let [n 44100
         curve (js/Float32Array. n)]
@@ -257,7 +269,7 @@
              node (js/Reflect.construct ctor #js [ctx js-opts])]
          (when (or (contains? scheduled-interfaces interface)
                    (and (= interface "AudioBufferSourceNode") (some? (.-buffer node))))
-           (.start node))
+           (start! node))
          node)))))
 
 (defn- write-param! [ctx param value smooth-tc]

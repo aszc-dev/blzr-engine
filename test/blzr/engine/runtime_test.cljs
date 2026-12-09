@@ -16,6 +16,25 @@
       (rt/mount! r sine->out)
       (.then (.startRendering offline) (fn [buf] (let [ch (.getChannelData buf 0) peak (areduce ch i m 0 (js/Math.max m (js/Math.abs (aget ch i))))] (is (> peak 0.01) "should render a non-silent sine") (is (js/isFinite peak) "no NaN/Inf") (done)))))))
 
+(deftest a-batch-starts-every-source-at-its-start-time
+  (async done
+    (let [rate    44100
+          offline (js/OfflineAudioContext. 1 (* rate 0.2) rate)
+          r       (rt/create-runtime offline)
+          t0      (rt/begin-batch! r 0.1)]
+      (rt/mount! r sine->out)
+      (rt/end-batch! r)
+      (is (= 0.1 t0))
+      (is (nil? (rt/batch-start r)) "closing the batch clears its start time")
+      (.then (.startRendering offline)
+             (fn [buf]
+               (let [ch   (.getChannelData buf 0)
+                     at   (long (* rate t0))
+                     peak (fn [from to] (reduce (fn [m i] (max m (js/Math.abs (aget ch i)))) 0 (range from to)))]
+                 (is (zero? (peak 0 at)) "silent before the batch start")
+                 (is (> (peak at (.-length ch)) 0.01) "sounding after it")
+                 (done)))))))
+
 (deftest two-runtimes-are-isolated
   (let [a (rt/create-runtime (js/OfflineAudioContext. 1 128 44100))
         b (rt/create-runtime (js/OfflineAudioContext. 1 128 44100))]
