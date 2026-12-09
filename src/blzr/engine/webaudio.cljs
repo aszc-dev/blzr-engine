@@ -1,7 +1,8 @@
 (ns blzr.engine.webaudio
   "Generic Web Audio node construction, writing, type-keyed value resolvers and
    spec quirks driven by `blzr.engine.catalog`."
-  (:require [clojure.string :as str]
+  (:require [blzr.engine.dsp.periodic-wave :as periodic-wave]
+            [clojure.string :as str]
             [goog.object :as gobj]))
 
 (def ^:private scheduled-interfaces
@@ -73,14 +74,16 @@
 
 (defn make-partials-wave
   "Create a PeriodicWave from sine partial amplitudes: element k is the
-   amplitude of harmonic k+1. Web Audio normalizes the result to peak 1."
+   amplitude of harmonic k+1, RMS-normalized so loudness stays steady across
+   spectra."
   [ctx partials]
-  (let [n    (count partials)
-        real (js/Float32Array. (inc n))
-        imag (js/Float32Array. (inc n))]
-    (doseq [[i a] (map-indexed vector partials)]
-      (aset imag (inc i) (double a)))
-    (.createPeriodicWave ctx real imag)))
+  (let [scaled (periodic-wave/rms-normalize partials)
+        size   (max 2 (inc (count scaled)))
+        real   (js/Float32Array. size)
+        imag   (js/Float32Array. size)]
+    (doseq [[i a] (map-indexed vector scaled)]
+      (aset imag (inc i) a))
+    (.createPeriodicWave ctx real imag #js {:disableNormalization true})))
 
 (defn- resolve-periodic-wave [v ctx]
   (cond
