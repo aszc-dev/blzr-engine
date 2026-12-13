@@ -174,3 +174,60 @@
                      (range (max 1 from) (.-length a)))]
     (when (>= (count ups) 3)
       (/ (* (dec (count ups)) sample-rate) (- (peek ups) (first ups))))))
+
+(defn- fft!
+  "In-place radix-2 FFT of `re` and `im`, whose length is a power of two."
+  [^js re ^js im]
+  (let [n (.-length re)]
+    (loop [i 1 j 0]
+      (when (< i n)
+        (let [j (loop [bit (bit-shift-right n 1) j j]
+                  (if (pos? (bit-and j bit)) (recur (bit-shift-right bit 1) (bit-xor j bit)) (bit-xor j bit)))]
+          (when (< i j)
+            (let [t (aget re i)] (aset re i (aget re j)) (aset re j t))
+            (let [t (aget im i)] (aset im i (aget im j)) (aset im j t)))
+          (recur (inc i) j))))
+    (loop [len 2]
+      (when (<= len n)
+        (let [half (bit-shift-right len 1)
+              angle (/ (* -2 js/Math.PI) len)]
+          (dotimes [k half]
+            (let [c (js/Math.cos (* angle k))
+                  s (js/Math.sin (* angle k))]
+              (loop [i 0]
+                (when (< i n)
+                  (let [a (+ i k) b (+ a half)
+                        tr (- (* c (aget re b)) (* s (aget im b)))
+                        ti (+ (* s (aget re b)) (* c (aget im b)))]
+                    (aset re b (- (aget re a) tr))
+                    (aset im b (- (aget im a) ti))
+                    (aset re a (+ (aget re a) tr))
+                    (aset im a (+ (aget im a) ti))
+                    (recur (+ i len)))))))
+          (recur (* 2 len)))))))
+
+(defn power-spectrum
+  "Welch estimate of the power spectrum of `a`: Hann-windowed segments of
+   `size` samples (a power of two), half overlapping. Bin k is k·sr/size."
+  [^js a size]
+  (let [out (js/Float64Array. (quot size 2))
+        window (js/Float64Array. size)
+        re (js/Float64Array. size)
+        im (js/Float64Array. size)]
+    (dotimes [i size] (aset window i (- 0.5 (* 0.5 (js/Math.cos (/ (* 2 js/Math.PI i) size))))))
+    (doseq [start (range 0 (inc (- (.-length a) size)) (quot size 2))]
+      (dotimes [i size]
+        (aset re i (* (aget window i) (aget a (+ start i))))
+        (aset im i 0))
+      (fft! re im)
+      (dotimes [k (quot size 2)]
+        (aset out k (+ (aget out k) (* (aget re k) (aget re k)) (* (aget im k) (aget im k))))))
+    out))
+
+(defn band-power-db
+  "Mean power in dB of the bins of `spectrum` between `lo` and `hi` Hz."
+  [^js spectrum size sample-rate lo hi]
+  (let [from (js/Math.ceil (/ (* lo size) sample-rate))
+        to (js/Math.floor (/ (* hi size) sample-rate))]
+    (* 10 (js/Math.log10 (/ (reduce + (map #(aget spectrum %) (range from (inc to))))
+                            (inc (- to from)))))))

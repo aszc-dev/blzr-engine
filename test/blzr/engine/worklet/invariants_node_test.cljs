@@ -64,7 +64,8 @@
                                  (<= (* frequency (js/Math.pow 2 (/ detune 1200))) (/ sample-rate 4)))
               :self-oscillates? (fn [{:keys [mode resonance]}]
                                   (and (= mode "transistor") (>= resonance 0.95)))}
-   :noise    {:bound (constantly 1)}
+   ;; Each filter's L1 norm times its scale, at 96 kHz where both are largest.
+   :noise    {:bound (fn [{:keys [type]} _] ({"white" 1 "pink" 11.28 "brown" 4.95} type))}
    :granular {:bound (fn [{:keys [density grainMs]} in]
                        (* in (min 64 (inc (js/Math.ceil (* density grainMs 0.001))))))}})
 
