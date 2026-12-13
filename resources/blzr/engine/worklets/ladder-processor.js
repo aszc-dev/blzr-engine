@@ -70,7 +70,7 @@ class LadderProcessor extends AudioWorkletProcessor {
             { name: "frequency", defaultValue: 1000, minValue: 0, maxValue: 20000, automationRate: "a-rate" },
             { name: "detune", defaultValue: 0, minValue: -9600, maxValue: 9600, automationRate: "a-rate" },
             { name: "resonance", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "a-rate" },
-            { name: "drive", defaultValue: 1, minValue: 0.01, maxValue: 20, automationRate: "a-rate" }
+            { name: "drive", defaultValue: 1, minValue: 0.5, maxValue: 20, automationRate: "a-rate" }
         ];
     }
 

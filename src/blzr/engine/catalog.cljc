@@ -283,7 +283,7 @@
                       {:name :resonance :kind :attribute :widget :param
                        :default 0 :min 0 :max 1 :step 0.001 :label "Resonance"}
                       {:name :drive :kind :attribute :widget :param
-                       :default 1 :min 0.01 :max 20 :step 0.01 :label "Drive" :scale :log}]}
+                       :default 1 :min 0.5 :max 20 :step 0.01 :label "Drive" :scale :log}]}
 
    :granular {:name "Granular"
               :category :source
