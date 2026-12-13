@@ -91,7 +91,8 @@
    "add-processor.js"
    "noise-processor.js"
    "env-follow-processor.js"
-   "granular-processor.js"])
+   "granular-processor.js"
+   "ladder-processor.js"])
 
 (defn add-worklet-module!
   "Loads one AudioWorklet module into the runtime's context; returns a Promise

@@ -5,7 +5,7 @@
 (deftest catalog-covers-every-engine-node-and-spec-era-additions
   (let [expected #{:osc :const :noise :sampler :in :media
                    :flt :amp :dly :dist :reverb :comp :panner :pan3d :iir
-                   :mul :add :env :granular :split :merge :scope
+                   :mul :add :env :granular :ladder :split :merge :scope
                    :midi :midi-cc :clock :out :stream-out}]
     (is (= expected (set (keys catalog/nodes))))))
 

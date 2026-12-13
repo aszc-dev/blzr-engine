@@ -261,6 +261,30 @@
                    {:name :release :kind :attribute :widget :param
                     :default 0.050 :min 0.0001 :max 5 :step 0.0001 :label "Release" :scale :log}]}
 
+   :ladder {:name "Ladder"
+            :category :effect
+            :capability "Four-pole ladder lowpass with saturating feedback: diode (TB-303) or transistor (Moog) mode, with 6, 12 and 18 dB taps."
+            :worklet-name "ladder-processor"
+            :worklet-options {:numberOfOutputs 4
+                              :outputChannelCount [1 1 1 1]
+                              :channelCount 1
+                              :channelCountMode "explicit"}
+            :processor-options [:mode]
+            :inputs [:audio-in]
+            :outputs [:audio-out :lp1 :lp2 :lp3]
+            :output-indices {:audio-out 0 :lp1 1 :lp2 2 :lp3 3}
+            :output-labels {:audio-out "24dB" :lp1 "6dB" :lp2 "12dB" :lp3 "18dB"}
+            :members [{:name :mode :kind :attribute :widget :enum
+                       :enum ["diode" "transistor"] :default "diode" :label "Mode"}
+                      {:name :frequency :kind :attribute :widget :param
+                       :default 1000 :min 10 :max 20000 :label "Cutoff" :scale :log}
+                      {:name :detune :kind :attribute :widget :param
+                       :default 0 :min -9600 :max 9600 :step 1 :label "Detune"}
+                      {:name :resonance :kind :attribute :widget :param
+                       :default 0 :min 0 :max 1 :step 0.001 :label "Resonance"}
+                      {:name :drive :kind :attribute :widget :param
+                       :default 1 :min 0.01 :max 20 :step 0.01 :label "Drive" :scale :log}]}
+
    :granular {:name "Granular"
               :category :source
               :capability "Granular playback of a loaded sample: density, scan position, grain length and spray."
