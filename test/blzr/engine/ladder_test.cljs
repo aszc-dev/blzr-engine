@@ -88,11 +88,19 @@
                 (.connect src (rt/get-node r "lad"))
                 (.start src 0)))}))
 
+(defn- tail-sign-changes [^js ch]
+  (count (filter #(not= (pos? (aget ch %)) (pos? (aget ch (dec %))))
+                 (range (inc (quot (.-length ch) 2)) (.-length ch)))))
+
+;; The diode's 10 Hz feedback highpass leaves a real closed-loop pole near
+;; 10 / (1 + k) Hz: its impulse tail recovers slowly, without crossing zero.
 (deftest only-the-transistor-ladder-self-oscillates
   (async done
     (-> (all (impulse-tail-db "transistor") (impulse-tail-db "diode"))
         (.then (fn [[transistor diode]]
                  (is (> (rms-db transistor) -40))
+                 (is (> (tail-sign-changes transistor) 100))
+                 (is (zero? (tail-sign-changes diode)))
                  (is (< (rms-db diode) -80))
                  (done))))))
 
