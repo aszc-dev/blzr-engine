@@ -7,13 +7,32 @@
    metric ∈ [0,1] drives the free-run fallback when no pitched signal
    is present.
 
-   Direct O(N²) NSDF is used for simplicity at scope-size N=2048
-   (≈2M ops per call — cheap on the main thread). FFT-accelerated
-   autocorrelation is a future optimisation.")
+   Autocorrelation is computed in O(N log N) via zero-padded radix-4
+   FFT (Wiener–Khinchin) with O(N) running-energy normalisation."
+  (:require ["fft.js" :as FFT]))
 
 (def ^:private pitch-min-hz 20.0)
 (def ^:private pitch-max-hz 2000.0)
 (def ^:private key-max-threshold 0.85)
+(defonce ^:private scratch-cache (atom {}))
+
+(defn- next-pow2 [x]
+  (loop [p 2]
+    (if (>= p x) p (recur (bit-shift-left p 1)))))
+
+(defn- scratch-for [n]
+  (or (get @scratch-cache n)
+      (let [fft-size (next-pow2 (* 2 n))
+            inst     (FFT. fft-size)
+            entry    {:fft-size fft-size
+                      :inst     inst
+                      :buf      (js/Float32Array. n)
+                      :padded   (js/Float32Array. fft-size)
+                      :spec     (.createComplexArray inst)
+                      :ac       (.createComplexArray inst)
+                      :nsdf     (js/Float32Array. (+ (bit-shift-right n 1) 2))}]
+        (swap! scratch-cache assoc n entry)
+        entry)))
 
 (defn- mean
   [^js/Float32Array xs]
@@ -34,25 +53,37 @@
 (defn- nsdf!
   "Compute NSDF[τ] for τ in [0, max-lag] into out (Float32Array).
    NSDF[τ] = 2·Σ x[j]·x[j+τ] / (Σ x[j]² + Σ x[j+τ]²)."
-  [^js/Float32Array samples ^js/Float32Array out max-lag]
+  [^js/Float32Array samples ^js/Float32Array out max-lag {:keys [fft-size ^js inst ^js/Float32Array padded ^js spec ^js ac]}]
   (let [n (.-length samples)]
-    (aset out 0 1.0)
-    (loop [tau 1]
-      (when (<= tau max-lag)
-        (let [upper (- n tau)]
-          (loop [j 0 num 0.0 da 0.0 db 0.0]
-            (if (>= j upper)
-              (let [denom (+ da db)]
-                (aset out tau (if (zero? denom)
-                                0.0
-                                (/ (* 2.0 num) denom))))
-              (let [xj (aget samples j)
-                    xjt (aget samples (+ j tau))]
-                (recur (inc j)
-                       (+ num (* xj xjt))
-                       (+ da (* xj xj))
-                       (+ db (* xjt xjt)))))))
-        (recur (inc tau))))
+    (.set padded samples 0)
+    (.fill padded 0.0 n)
+    (.realTransform inst spec padded)
+    (.completeSpectrum inst spec)
+    (loop [k 0]
+      (when (< k fft-size)
+        (let [idx (* 2 k)
+              re  (aget spec idx)
+              im  (aget spec (inc idx))]
+          (aset spec idx (+ (* re re) (* im im)))
+          (aset spec (inc idx) 0.0))
+        (recur (inc k))))
+    (.inverseTransform inst ac spec)
+    (let [total-energy (loop [i 0 s 0.0]
+                         (if (>= i n)
+                           s
+                           (let [x (aget samples i)]
+                             (recur (inc i) (+ s (* x x))))))]
+      (aset out 0 1.0)
+      (loop [tau 1
+             m   (* 2.0 total-energy)]
+        (when (<= tau max-lag)
+          (let [a  (aget samples (- n tau))
+                b  (aget samples (dec tau))
+                m' (- m (+ (* a a) (* b b)))]
+            (aset out tau (if (<= m' 1e-12)
+                            0.0
+                            (/ (* 2.0 (aget ac (* 2 tau))) m')))
+            (recur (inc tau) m')))))
     out))
 
 (defn- key-maxima
@@ -154,15 +185,13 @@
    Clarity below ~0.3 indicates no pitched signal (free-run fallback)."
   [^js/Float32Array samples sample-rate]
   (let [n (.-length samples)
-        ;; Copy so we don't mutate caller's buffer
-        buf (js/Float32Array. n)
-        _ (dotimes [i n] (aset buf i (aget samples i)))
+        {:keys [buf nsdf] :as scratch} (scratch-for n)
+        _ (.set buf samples 0)
         _ (dc-block! buf)
         max-lag (js/Math.min (bit-shift-right n 1)
                              (js/Math.floor (/ sample-rate pitch-min-hz)))
         min-lag (js/Math.max 2 (js/Math.ceil (/ sample-rate pitch-max-hz)))
-        nsdf (js/Float32Array. (+ max-lag 2))
-        _ (nsdf! buf nsdf max-lag)
+        _ (nsdf! buf nsdf max-lag scratch)
         maxima (key-maxima nsdf min-lag (dec max-lag))]
     (if (empty? maxima)
       {:period-samples nil :clarity 0.0}
