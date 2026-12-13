@@ -6,6 +6,12 @@
 // can modulate them (LFO/env/MIDI-CV); per-grain randomization (scan spray,
 // pan spray) stays inside process(). Mono, nearest-neighbor sample read — no
 // per-grain pitch/rate.
+//
+// Level is normalised for equal power of uncorrelated grains: each grain is
+// scaled by 1 / sqrt(overlap * window energy) when it spawns, never above 1
+// (spatial granular synthesis, arXiv 2301.10210). Correlated grains (a tonal
+// sample with no scan spray) still add in amplitude, so they rise with the
+// square root of the overlap.
 
 const POOL_SIZE = 64;
 const ENV_TABLE_SIZE = 1024;
@@ -29,6 +35,7 @@ class GranularProcessor extends AudioWorkletProcessor {
     this._sample = null; // Float32Array, mono
     this._frames = 0;
     this._envTable = new Float32Array(ENV_TABLE_SIZE).fill(1.0);
+    this._envEnergy = 1;
 
     // Grain pool, struct-of-arrays — preallocated, no per-grain objects.
     this._active = new Uint8Array(POOL_SIZE);
@@ -38,6 +45,7 @@ class GranularProcessor extends AudioWorkletProcessor {
     this._envStep = new Float32Array(POOL_SIZE);
     this._panL = new Float32Array(POOL_SIZE);
     this._panR = new Float32Array(POOL_SIZE);
+    this._gain = new Float32Array(POOL_SIZE);
     this._nextGrain = 0;
 
     this._spawnAcc = 0;
@@ -53,6 +61,9 @@ class GranularProcessor extends AudioWorkletProcessor {
         this._frames = msg.frames;
       } else if (msg.type === "envelope") {
         this._envTable = msg.table;
+        let sum = 0;
+        for (let i = 0; i < msg.table.length; i++) sum += msg.table[i] * msg.table[i];
+        this._envEnergy = sum / msg.table.length;
       } else if (msg.key === GRAINS_KEY && msg.type === "subscribe") {
         this._grainListeners++;
       } else if (msg.key === GRAINS_KEY && msg.type === "unsubscribe") {
@@ -61,7 +72,7 @@ class GranularProcessor extends AudioWorkletProcessor {
     };
   }
 
-  _spawnGrain(scan, scanSpray, panSpray, grainMs) {
+  _spawnGrain(scan, scanSpray, panSpray, grainMs, density) {
     if (!this._sample || this._frames === 0) return;
 
     const idx = this._nextGrain;
@@ -76,6 +87,9 @@ class GranularProcessor extends AudioWorkletProcessor {
     this._total[idx] = totalSamples;
     this._elapsed[idx] = 0;
     this._envStep[idx] = ENV_TABLE_SIZE / totalSamples;
+
+    const overlap = Math.min(POOL_SIZE, density * grainMs / 1000);
+    this._gain[idx] = 1 / Math.sqrt(Math.max(1, overlap * this._envEnergy));
 
     const pan = panSpray > 0 ? (Math.random() * 2 - 1) * panSpray : 0;
     this._panL[idx] = Math.sqrt(0.5 * (1 - pan));
@@ -104,7 +118,7 @@ class GranularProcessor extends AudioWorkletProcessor {
       this._spawnAcc += spawnStep;
       while (this._spawnAcc >= 1) {
         this._spawnAcc -= 1;
-        this._spawnGrain(scan, scanSpray, panSpray, grainMs);
+        this._spawnGrain(scan, scanSpray, panSpray, grainMs, density);
       }
 
       let sampleL = 0;
@@ -122,7 +136,7 @@ class GranularProcessor extends AudioWorkletProcessor {
 
         let envIdx = (elapsed * this._envStep[g]) | 0;
         if (envIdx >= ENV_TABLE_SIZE) envIdx = ENV_TABLE_SIZE - 1;
-        const amp = this._envTable[envIdx];
+        const amp = this._envTable[envIdx] * this._gain[g];
 
         let pos = this._srcPos[g] | 0; // nearest-neighbor read
         if (pos >= this._frames) pos = this._frames - 1;
