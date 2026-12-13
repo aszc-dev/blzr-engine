@@ -296,8 +296,8 @@
               :outputs [:audio-out]
               :members [{:name :density :kind :attribute :widget :param :default 20 :min 0 :max 200 :label "Density" :scale :log}
                         {:name :scan :kind :attribute :widget :param :default 0 :min 0 :max 1 :label "Scan"}
-                        {:name :grainMs :kind :attribute :widget :param :default 80 :min 5 :max 500 :label "Grain ms"}
-                        {:name :scanSpray :kind :attribute :widget :param :default 0 :min 0 :max 2 :label "Spray"}
+                        {:name :grainMs :kind :attribute :widget :param :default 80 :min 5 :max 500 :scale :log :label "Grain ms"}
+                        {:name :scanSpray :kind :attribute :widget :param :default 0 :min 0 :max 0.5 :label "Spray"}
                         {:name :panSpray :kind :attribute :widget :param :default 0 :min 0 :max 1 :label "Pan Spray"}
                         {:name :sample :kind :attribute :widget :object :label "Sample"}]}
 

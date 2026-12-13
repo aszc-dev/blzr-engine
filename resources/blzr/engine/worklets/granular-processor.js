@@ -24,7 +24,7 @@ class GranularProcessor extends AudioWorkletProcessor {
       { name: "density", defaultValue: 20, minValue: 0, maxValue: 200, automationRate: "k-rate" },
       { name: "scan", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "a-rate" },
       { name: "grainMs", defaultValue: 80, minValue: 5, maxValue: 500, automationRate: "k-rate" },
-      { name: "scanSpray", defaultValue: 0, minValue: 0, maxValue: 2, automationRate: "k-rate" },
+      { name: "scanSpray", defaultValue: 0, minValue: 0, maxValue: 0.5, automationRate: "k-rate" },
       { name: "panSpray", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
     ];
   }

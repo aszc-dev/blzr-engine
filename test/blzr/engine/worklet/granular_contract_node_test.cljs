@@ -40,7 +40,7 @@
       (doseq [[density grain-ms] [[50 80] [100 100] [200 200] [100 500]]
               :let [left (ffirst (h/render processor
                                            {:frames (* 4 sr) :inputs [] :output-channels [2]
-                                            :params {:density density :grainMs grain-ms :scanSpray 2}
+                                            :params {:density density :grainMs grain-ms :scanSpray 0.5}
                                             :messages [{:type "sample" :data sample :frames (.-length sample)}
                                                        {:type "envelope" :table table}]}))
                     level-db (* 20 (js/Math.log10 (/ (h/rms left sr) expected)))]]
