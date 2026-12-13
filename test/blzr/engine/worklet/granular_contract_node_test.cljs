@@ -46,3 +46,25 @@
                     level-db (* 20 (js/Math.log10 (/ (h/rms left sr) expected)))]]
         (is (<= (js/Math.abs level-db) 0.5)
             (str "density " density ", grain " grain-ms " ms: " (.toFixed level-db 2) " dB"))))))
+
+(defn- correlation [^js a ^js b from]
+  (loop [i from ab 0 aa 0 bb 0]
+    (if (< i (.-length a))
+      (let [x (aget a i) y (aget b i)]
+        (recur (inc i) (+ ab (* x y)) (+ aa (* x x)) (+ bb (* y y))))
+      (/ ab (js/Math.sqrt (* aa bb))))))
+
+(deftest stereo-width-grows-linearly-with-pan-spray
+  (testing "1 - L/R correlation of uncorrelated grains is panSpray times its full value, 1 - pi/4"
+    (let [sr 48000
+          sample (h/signal {:kind :noise :seed 7} (* 2 sr))
+          full-width (- 1 (/ js/Math.PI 4))]
+      (doseq [pan-spray [0.25 0.5 0.75 1]
+              :let [[[left right]] (h/render processor
+                                             {:frames (* 8 sr) :inputs [] :output-channels [2]
+                                              :params {:density 100 :grainMs 80 :scanSpray 0.5 :panSpray pan-spray}
+                                              :messages [{:type "sample" :data sample :frames (.-length sample)}
+                                                         {:type "envelope" :table (envelope/tukey-envelope {})}]})
+                    width (- 1 (correlation left right sr))]]
+        (is (<= (js/Math.abs (- width (* pan-spray full-width))) 0.02)
+            (str "pan spray " pan-spray ": width " (.toFixed width 3)))))))

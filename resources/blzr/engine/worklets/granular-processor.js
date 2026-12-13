@@ -17,6 +17,41 @@ const POOL_SIZE = 64;
 const ENV_TABLE_SIZE = 1024;
 const GRAIN_MESSAGE_INTERVAL = 5; // render quanta between "grains" position posts
 const GRAINS_KEY = "grains";
+const PAN_TABLE_SIZE = 65;
+
+// Stereo width of grains panned uniformly over [-s, s] with the equal-power
+// law: 1 minus the L/R correlation of uncorrelated grains.
+function panWidth(s) {
+  if (s <= 0) return 0;
+  return 1 - (Math.sqrt(1 - s * s) + Math.asin(s) / s) / 2;
+}
+
+// Pan range s for each panSpray step, so that the width grows linearly from
+// 0 to its full-range value 1 - pi/4.
+function designPanRanges() {
+  const table = new Float32Array(PAN_TABLE_SIZE);
+  const full = panWidth(1);
+  for (let i = 0; i < PAN_TABLE_SIZE; i++) {
+    const target = full * i / (PAN_TABLE_SIZE - 1);
+    let lo = 0;
+    let hi = 1;
+    for (let n = 0; n < 40; n++) {
+      const mid = (lo + hi) / 2;
+      if (panWidth(mid) < target) lo = mid; else hi = mid;
+    }
+    table[i] = (lo + hi) / 2;
+  }
+  return table;
+}
+
+const PAN_RANGES = designPanRanges();
+
+function panRange(panSpray) {
+  const x = Math.min(1, Math.max(0, panSpray)) * (PAN_TABLE_SIZE - 1);
+  const i = Math.min(PAN_TABLE_SIZE - 2, x | 0);
+  const f = x - i;
+  return PAN_RANGES[i] + f * (PAN_RANGES[i + 1] - PAN_RANGES[i]);
+}
 
 class GranularProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
@@ -91,7 +126,7 @@ class GranularProcessor extends AudioWorkletProcessor {
     const overlap = Math.min(POOL_SIZE, density * grainMs / 1000);
     this._gain[idx] = 1 / Math.sqrt(Math.max(1, overlap * this._envEnergy));
 
-    const pan = panSpray > 0 ? (Math.random() * 2 - 1) * panSpray : 0;
+    const pan = panSpray > 0 ? (Math.random() * 2 - 1) * panRange(panSpray) : 0;
     this._panL[idx] = Math.sqrt(0.5 * (1 - pan));
     this._panR[idx] = Math.sqrt(0.5 * (1 + pan));
     this._active[idx] = 1;
