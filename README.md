@@ -78,10 +78,12 @@ Requires Java 21, the Clojure CLI, Node 22, Chrome and
 npm ci
 bb test:jvm       # .cljc tests on the JVM (kaocha)
 bb test:browser   # ClojureScript tests in headless Chrome (Karma)
-bb test           # both
+bb test:node      # AudioWorklet processors rendered in Node, catalog-wide invariants
+bb test           # all three
+bb test:dsp       # the Node invariants with 1000 cases each; DSP_SEED=n replays a failure
 ```
 
-To run both lanes without network access:
+To run the lanes without network access:
 
 ```bash
 docker build -t blzr-engine-test .

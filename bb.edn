@@ -7,5 +7,10 @@
                 :task (shell "clojure" "-M:test" "-m" "kaocha.runner" "jvm")}
   test:browser {:doc  "Run the ClojureScript tests in headless Chrome (Karma)"
                 :task (shell "npm" "run" "test:browser")}
-  test         {:doc     "Run both test lanes"
-                :depends [test:jvm test:browser]}}}
+  test:node    {:doc  "Run the worklet invariants in Node with a few cases per property"
+                :task (shell "npm" "run" "test:node")}
+  test:dsp     {:doc  "Run the worklet invariants with 1000 cases per property; DSP_SEED=n replays one"
+                :task (shell {:extra-env {"DSP_TRIALS" (or (System/getenv "DSP_TRIALS") "1000")}}
+                             "npm" "run" "test:node")}
+  test         {:doc     "Run the JVM, browser and Node test lanes"
+                :depends [test:jvm test:browser test:node]}}}

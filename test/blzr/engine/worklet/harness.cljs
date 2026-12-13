@@ -1,0 +1,156 @@
+(ns blzr.engine.worklet.harness
+  "Runs AudioWorklet processor sources outside an AudioWorkletGlobalScope, so
+   a processor renders in plain Node in milliseconds. The stand-ins follow the
+   Web Audio spec where the processors can observe it: 128-frame render
+   quanta, zeroed outputs, an empty array for an unconnected input, parameter
+   arrays of length 1 when constant over a quantum, values clamped to the
+   descriptor range, and k-rate parameters read once per quantum.
+   `blzr.engine.worklet.shim-test` checks one render against Chrome.")
+
+(def quantum 128)
+
+(def ^:private processor-base
+  ((js/Function.
+    "return class AudioWorkletProcessor {
+       constructor() { this.port = { onmessage: null, postMessage() {} }; }
+     };")))
+
+(defn- seeded-random
+  "mulberry32: a deterministic stand-in for Math.random."
+  [seed]
+  (let [state (atom (bit-or seed 0))]
+    (fn []
+      (let [s (swap! state #(bit-or (+ % 0x6D2B79F5) 0))
+            t (js/Math.imul (bit-xor s (unsigned-bit-shift-right s 15)) (bit-or s 1))
+            t (bit-xor t (+ t (js/Math.imul (bit-xor t (unsigned-bit-shift-right t 7)) (bit-or t 61))))]
+        (/ (unsigned-bit-shift-right (bit-xor t (unsigned-bit-shift-right t 14)) 0)
+           4294967296)))))
+
+(defn- seeded-math [seed]
+  (doto (js/Object.create js/Math)
+    (aset "random" (seeded-random seed))))
+
+(defn load-processor
+  "Evaluates processor `source` with worklet globals bound to `sample-rate`
+   and a `Math.random` seeded by `seed`. Returns {:name :class}."
+  [source {:keys [sample-rate seed] :or {seed 1}}]
+  (let [registered (atom nil)
+        f (js/Function. "AudioWorkletProcessor" "registerProcessor" "sampleRate" "Math" source)]
+    (f processor-base
+       (fn [proc-name cls] (reset! registered {:name proc-name :class cls}))
+       sample-rate
+       (seeded-math seed))
+    @registered))
+
+(defn descriptors
+  "The processor's parameterDescriptors as maps keyed by parameter keyword."
+  [proc-class]
+  (into {}
+        (for [d (or (.-parameterDescriptors ^js proc-class) #js [])]
+          [(keyword (.-name d))
+           {:default (or (.-defaultValue d) 0)
+            :min (or (.-minValue d) (- 3.4028235e38))
+            :max (or (.-maxValue d) 3.4028235e38)
+            :rate (or (.-automationRate d) "a-rate")}])))
+
+(defn- param-array
+  "The array a processor sees for one quantum: one clamped value when the
+   parameter is constant or k-rate, otherwise `quantum` clamped values."
+  [value {:keys [min max rate]} start]
+  (let [clamp #(js/Math.min max (js/Math.max min %))]
+    (if (number? value)
+      (js/Float32Array.of (clamp value))
+      (if (= rate "k-rate")
+        (js/Float32Array.of (clamp (aget value start)))
+        (let [out (js/Float32Array. quantum)]
+          (dotimes [i quantum] (aset out i (clamp (aget value (+ start i)))))
+          out)))))
+
+(defn- padded
+  "`a` extended to `n` samples with `fill`."
+  [^js a n fill]
+  (if (>= (.-length a) n)
+    a
+    (doto (js/Float32Array. n)
+      (.fill fill)
+      (.set a))))
+
+(defn render
+  "Renders `frames` frames, rounded up to whole quanta, through a new instance
+   of `proc-class`. `inputs` is a vector with one entry per processor input:
+   nil for unconnected, else a vector of channel Float32Arrays, continued with
+   silence past their end. `params` maps parameter keywords to a number or a
+   Float32Array, which holds its last value past its end; absent ones take
+   their default. `messages` are delivered to the
+   port before the first quantum. Returns a vector of outputs, each a vector
+   of channel Float32Arrays."
+  [proc-class {:keys [frames inputs params options messages output-channels]
+               :or {output-channels [1]}}]
+  (let [n (* quantum (js/Math.ceil (/ frames quantum)))
+        descs (descriptors proc-class)
+        proc (new proc-class (clj->js (merge {:numberOfInputs (count inputs)
+                                              :numberOfOutputs (count output-channels)
+                                              :outputChannelCount output-channels}
+                                             (when options {:processorOptions options}))))
+        inputs (mapv (fn [chs] (mapv #(padded % n 0) chs)) inputs)
+        params (update-vals params #(if (number? %) % (padded % n (aget % (dec (.-length %))))))
+        out (mapv (fn [c] (vec (repeatedly c #(js/Float32Array. n)))) output-channels)]
+    (doseq [m messages]
+      (when-let [handler (.. proc -port -onmessage)]
+        (handler #js {:data (clj->js m)})))
+    (doseq [start (range 0 n quantum)]
+      (let [view #(.subarray % start (+ start quantum))
+            in-js (into-array (for [chs inputs]
+                                (into-array (map view chs))))
+            out-js (into-array (for [chs out]
+                                 (into-array (map view chs))))
+            param-js (js-obj)]
+        (doseq [[k d] descs]
+          (aset param-js (name k) (param-array (get params k (:default d)) d start)))
+        (.process proc in-js out-js param-js)))
+    out))
+
+(defn signal
+  "A mono Float32Array of `frames` samples. Kinds: :silence, :impulse, :dc,
+   :sine, :square (full-scale), :noise (uniform, seeded)."
+  [{:keys [kind amplitude frequency sample-rate seed] :or {amplitude 1 seed 1}} frames]
+  (let [out (js/Float32Array. frames)
+        rnd (seeded-random seed)
+        phase #(/ (* 2 js/Math.PI frequency %) sample-rate)]
+    (dotimes [i frames]
+      (aset out i
+            (case kind
+              :silence 0
+              :impulse (if (zero? i) amplitude 0)
+              :dc amplitude
+              :sine (* amplitude (js/Math.sin (phase i)))
+              :square (if (neg? (js/Math.sin (phase i))) -1 1)
+              :noise (* amplitude (dec (* 2 (rnd)))))))
+    out))
+
+(defn- reduce-range [f init ^js a from]
+  (loop [i from acc init]
+    (if (< i (.-length a)) (recur (inc i) (f acc (aget a i) i)) acc)))
+
+(defn peak [a & [from]]
+  (reduce-range (fn [m x _] (js/Math.max m (js/Math.abs x))) 0 a (or from 0)))
+
+(defn finite? [a]
+  (reduce-range (fn [ok x _] (and ok (js/isFinite x))) true a 0))
+
+(defn mean [a & [from]]
+  (let [from (or from 0)]
+    (/ (reduce-range (fn [s x _] (+ s x)) 0 a from) (max 1 (- (.-length a) from)))))
+
+(defn rms [a & [from]]
+  (let [from (or from 0)]
+    (js/Math.sqrt (/ (reduce-range (fn [s x _] (+ s (* x x))) 0 a from)
+                     (max 1 (- (.-length a) from))))))
+
+(defn max-step
+  "Largest sample-to-sample change in `a` over [from, to)."
+  [^js a from to]
+  (loop [i (max 1 from) m 0]
+    (if (< i (min to (.-length a)))
+      (recur (inc i) (js/Math.max m (js/Math.abs (- (aget a i) (aget a (dec i))))))
+      m)))
