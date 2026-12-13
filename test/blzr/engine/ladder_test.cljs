@@ -93,7 +93,7 @@
     (-> (all (impulse-tail-db "transistor") (impulse-tail-db "diode"))
         (.then (fn [[transistor diode]]
                  (is (> (rms-db transistor) -40))
-                 (is (< (rms-db diode) -120))
+                 (is (< (rms-db diode) -80))
                  (done))))))
 
 (defn- swept-noise [mode]

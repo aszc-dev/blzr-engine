@@ -53,11 +53,12 @@
    :env      {:bound (fn [_ in] in)
               :silent? true
               :monotone {:attack :down :release :up}}
-   ;; The diode ladder passes bass up to +10 dB above its passband at full
-   ;; resonance, and a fast cutoff sweep overshoots that to 4.24.
-   :ladder   {:bound (constantly 5)
+   ;; Uncompensated Stinchcombe diode (with 10 Hz feedback HPF) and Moog
+   ;; transistor ladders; a fast cutoff sweep at full resonance stays below 3.
+   :ladder   {:bound (constantly 3)
               :silent? true
               :zero-mean? true
+              :settle-s (fn [{:keys [mode]}] (if (= mode "diode") 2.5 0.5))
               :smooth #{:drive}
               :monotone {:frequency :up}
               :monotone-within (fn [{:keys [frequency detune]} sample-rate]
@@ -185,7 +186,8 @@
     (let [window 8192
           sr (:sample-rate c)
           amplitude (get-in c [:input :amplitude])
-          from (* window (js/Math.ceil (/ (* 0.5 sr) window)))
+          settle-s ((get-in claims [(:node c) :settle-s] (constantly 0.5)) (:params c))
+          from (* window (js/Math.ceil (/ (* settle-s sr) window)))
           n (+ from window)
           input (h/signal {:kind :sine :amplitude amplitude
                            :frequency (/ (* cycles sr) window) :sample-rate sr}

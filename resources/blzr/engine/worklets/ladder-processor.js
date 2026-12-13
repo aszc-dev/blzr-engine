@@ -1,17 +1,20 @@
-// Four-pole ladder lowpass after the TeeBeeFilter of Open303.
-// Open303: Copyright (c) 2009 Robin Schmidt (www.rs-met.com), MIT license.
+// Four-pole ladder lowpass: Stinchcombe TB-303 diode ladder (ZDF/TPT) and
+// uncoupled Moog transistor ladder (LP_24). Both run at 4x the context rate
+// with an odd saturator at the summing point so the resonance peak compresses
+// as input level rises.
 //
-// "diode" is Open303's TB_303 mode (coupled stages, coefficient fits for the
-// TB-303); "transistor" is its uncoupled LP_24 ladder. Both run at 4x the
-// context rate, as in Open303, whose coefficient fits assume that headroom.
-// Open303 keeps both modes linear; here the summing point saturates, so the
-// resonance peak compresses as the input gets louder.
+// "diode": T. Stinchcombe's coupled diode ladder (C1 = C/2, denominator
+// 0.5 s^4 + 4 s^3 + 10 s^2 + 8 s + 1, oscillation threshold k = 17 at
+// w = sqrt(2) w0), discretised via trapezoidal integration (ZDF/TPT) with a
+// 10 Hz coupling-capacitor highpass in the feedback path, uncompensated.
+// "transistor": uncoupled 4-pole ladder after Open303 LP_24 (MIT, Robin Schmidt).
 
 const OVERSAMPLE = 4;
 const FIR_TAPS = 64;
 const HEADROOM = 2;
 const SELF_OSCILLATION_MARGIN = 1.03;
-const FEEDBACK_HIGHPASS_HZ = { diode: 150, transistor: 0 };
+const DIODE_MAX_K = 16.5;
+const FEEDBACK_HIGHPASS_HZ = { diode: 10, transistor: 0 };
 // DC gain of the 6, 12 and 18 dB taps: the coupled diode stages settle at 4, 3
 // and 2 times the last one.
 const TAP_DC_GAIN = { diode: [4, 3, 2], transistor: [1, 1, 1] };
@@ -40,6 +43,13 @@ function saturate(x) {
     if (x < -3) return -1;
     const x2 = x * x;
     return x * (27 + x2) / (27 + 9 * x2);
+}
+
+function dSaturate(x) {
+    if (x >= 3 || x <= -3) return 0;
+    const x2 = x * x;
+    const d = 27 + 9 * x2;
+    return 27 * (27 - 7 * x2) / (d * d);
 }
 
 function skewResonance(raw) {
@@ -83,12 +93,22 @@ class LadderProcessor extends AudioWorkletProcessor {
         this.downHistory = [0, 1, 2, 3].map(() => new Float64Array(FIR_TAPS));
         this.historyPos = 0;
         this.y = new Float64Array(5);
-        this.b0 = 0;
+        this.s = new Float64Array(5);
+        this.g = 0;
+        this.invD1 = 0;
+        this.invD2 = 0;
+        this.invD3 = 0;
+        this.invD4 = 0;
+        this.da1 = 0;
+        this.da2 = 0;
+        this.da3 = 0;
+        this.da4 = 0;
+        this.G4 = 0;
+        this.hpG = 0;
+        this.hpGain = 1;
+        this.hpS = 0;
         this.a1 = 0;
         this.k = 0;
-        this.gain = 1;
-        this.hpX = 0;
-        this.hpY = 0;
         this.setMode((options && options.processorOptions && options.processorOptions.mode) || "diode");
         this.port.onmessage = (e) => {
             if (e.data && e.data.mode) this.setMode(e.data.mode);
@@ -100,46 +120,81 @@ class LadderProcessor extends AudioWorkletProcessor {
         this.mode = mode;
         this.tapScale = TAP_DC_GAIN[mode].map((g) => 1 / g);
         const fc = FEEDBACK_HIGHPASS_HZ[mode];
-        this.hpCoef = fc > 0 ? Math.exp(-2 * Math.PI * fc / this.osRate) : 1;
+        this.hpG = fc > 0 ? Math.tan(Math.PI * fc / this.osRate) : 0;
+        this.hpGain = 1 / (1 + this.hpG);
+        this.s.fill(0);
+        this.hpS = 0;
     }
 
     updateCoefficients(frequency, detune, resonance) {
         const nyquistGuard = Math.min(20000, 0.45 * sampleRate);
         const cutoff = Math.min(nyquistGuard, Math.max(10, frequency * Math.pow(2, detune / 1200)));
-        const wc = 2 * Math.PI * cutoff / this.osRate;
         const raw = Math.min(1, Math.max(0, resonance));
         if (this.mode === "diode") {
-            const r = skewResonance(raw);
-            const fx = wc * Math.SQRT1_2 / (2 * Math.PI);
-            const b0 = (0.00045522346 + 6.1922189 * fx) / (1 + 12.358354 * fx + 4.4156345 * fx * fx);
-            const k = fx * (fx * (fx * (fx * (fx * (fx + 7198.6997) - 5837.7917) - 476.47308) + 614.95611) + 213.87126) + 16.998792;
-            this.b0 = b0;
-            this.k = k * r;
-            this.gain = ((k / 17 - 1) * r + 1) * (1 + r);
+            const g = Math.tan(Math.PI * cutoff / this.osRate) * Math.SQRT1_2;
+            const invD4 = 1 / (1 + 2 * g);
+            const a4 = g * invD4;
+            const invD3 = 1 / (1 + 2 * g - g * a4);
+            const a3 = g * invD3;
+            const invD2 = 1 / (1 + 2 * g - g * a3);
+            const a2 = g * invD2;
+            const invD1 = 1 / (1 + 2 * g - 2 * g * a2);
+            const a1 = 2 * g * invD1;
+            this.g = g;
+            this.invD4 = invD4;
+            this.invD3 = invD3;
+            this.invD2 = invD2;
+            this.invD1 = invD1;
+            this.da4 = a4;
+            this.da3 = a3;
+            this.da2 = a2;
+            this.da1 = a1;
+            this.G4 = a1 * a2 * a3 * a4;
+            this.k = DIODE_MAX_K * skewResonance(raw);
         } else {
+            const wc = 2 * Math.PI * cutoff / this.osRate;
             this.a1 = stageCoefficient(wc);
             this.k = raw * SELF_OSCILLATION_MARGIN * feedbackScale(wc);
-            this.gain = 1;
         }
     }
 
     tick(x, drive) {
         const y = this.y;
-        const fb = this.k * y[4];
-        let hp = fb;
-        if (this.hpCoef < 1) {
-            hp = this.hpCoef * (this.hpY + fb - this.hpX);
-            this.hpX = fb;
-            this.hpY = hp;
-        }
-        const y0 = HEADROOM * saturate(drive * (x - hp) / HEADROOM) / drive;
         if (this.mode === "diode") {
-            const b0 = this.b0;
-            y[1] += 2 * b0 * (y0 - y[1] + y[2]);
-            y[2] += b0 * (y[1] - 2 * y[2] + y[3]);
-            y[3] += b0 * (y[2] - 2 * y[3] + y[4]);
-            y[4] += b0 * (y[3] - 2 * y[4]);
+            const s = this.s;
+            const g = this.g;
+            const b4 = s[4] * this.invD4;
+            const b3 = (s[3] + g * b4) * this.invD3;
+            const b2 = (s[2] + g * b3) * this.invD2;
+            const b1 = (s[1] + 2 * g * b2) * this.invD1;
+            const S4 = b4 + this.da4 * (b3 + this.da3 * (b2 + this.da2 * b1));
+            const kHp = this.k * this.hpGain;
+            const uLin = x - kHp * (S4 - this.hpS);
+            const K = kHp * this.G4;
+            const invH = drive / HEADROOM;
+            const hOverD = HEADROOM / drive;
+            let u = uLin / (1 + K);
+            let su = u * invH;
+            u -= (u + K * hOverD * saturate(su) - uLin) / (1 + K * dSaturate(su));
+            su = u * invH;
+            u -= (u + K * hOverD * saturate(su) - uLin) / (1 + K * dSaturate(su));
+            const y0 = hOverD * saturate(u * invH);
+            const y1 = this.da1 * y0 + b1;
+            const y2 = this.da2 * y1 + b2;
+            const y3 = this.da3 * y2 + b3;
+            const y4 = this.da4 * y3 + b4;
+            const hp = this.hpGain * (y4 - this.hpS);
+            s[1] = 2 * y1 - s[1];
+            s[2] = 2 * y2 - s[2];
+            s[3] = 2 * y3 - s[3];
+            s[4] = 2 * y4 - s[4];
+            this.hpS += 2 * this.hpG * hp;
+            y[1] = y1;
+            y[2] = y2;
+            y[3] = y3;
+            y[4] = y4;
         } else {
+            const y0 = HEADROOM * saturate(drive * (x - this.k * y[4]) / HEADROOM) / drive;
             const a1 = this.a1;
             y[1] = y0 + a1 * (y0 - y[1]);
             y[2] = y[1] + a1 * (y[1] - y[2]);
@@ -150,8 +205,8 @@ class LadderProcessor extends AudioWorkletProcessor {
 
     process(inputs, outputs, parameters) {
         const input = inputs[0] && inputs[0][0];
-        const outs = outputs.map((o) => o[0]);
-        const n = outs[0].length;
+        const outCount = Math.min(outputs.length, 4);
+        const n = outputs[0][0].length;
         const { frequency, detune, resonance, drive } = parameters;
         const aRate = frequency.length > 1 || detune.length > 1 || resonance.length > 1;
         this.updateCoefficients(frequency[0], detune[0], resonance[0]);
@@ -168,7 +223,6 @@ class LadderProcessor extends AudioWorkletProcessor {
                     resonance[resonance.length > 1 ? i : 0]);
             }
             const d = drive[drive.length > 1 ? i : 0];
-            const scale = this.gain;
             this.inPos = this.inPos === phaseLen - 1 ? 0 : this.inPos + 1;
             hist[this.inPos] = input ? input[i] * OVERSAMPLE : 0;
 
@@ -180,22 +234,22 @@ class LadderProcessor extends AudioWorkletProcessor {
                 }
                 this.tick(xs, d);
                 const pos = this.historyPos;
-                down[0][pos] = y[4] * scale;
-                down[1][pos] = y[1] * scale * this.tapScale[0];
-                down[2][pos] = y[2] * scale * this.tapScale[1];
-                down[3][pos] = y[3] * scale * this.tapScale[2];
+                down[0][pos] = y[4];
+                down[1][pos] = y[1] * this.tapScale[0];
+                down[2][pos] = y[2] * this.tapScale[1];
+                down[3][pos] = y[3] * this.tapScale[2];
                 this.historyPos = pos === FIR_TAPS - 1 ? 0 : pos + 1;
             }
 
             const last = this.historyPos === 0 ? FIR_TAPS - 1 : this.historyPos - 1;
-            for (let o = 0; o < outs.length && o < 4; o++) {
+            for (let o = 0; o < outCount; o++) {
                 let s = 0;
                 const h = down[o];
                 for (let t = 0, j = last; t < FIR_TAPS; t++) {
                     s += FIR[t] * h[j];
                     j = j === 0 ? FIR_TAPS - 1 : j - 1;
                 }
-                outs[o][i] = s;
+                outputs[o][0][i] = s;
             }
         }
         return true;

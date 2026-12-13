@@ -37,9 +37,16 @@
    ;; At resonance 0.9; a broader peak moves with the discretisation droop.
    :moog-peak {:tolerance-cents 10}
    :oscillation {:silent-below 0.96 :sounds-from 0.98 :tolerance-cents 15}
-   :tb303-shape {:tolerance-db 0.15}
+   ;; Stinchcombe TB-303 diode ladder: k = 16.5 * skew(r), 10 Hz feedback HPF.
+   :diode-max-k 16.5
+   :diode-hpf-hz 10
+   :tb303-magnitude {:tolerance-db 0.6 :max-cutoff-per-sr (/ 1 40)}
+   :tb303-peak {:tolerance-cents 10}
    :tap-dc {:tolerance-db 0.05}
    :tap-slope {:tolerance-db-per-octave 0.7}})
+
+(defn- skew-resonance [r]
+  (/ (- 1 (js/Math.exp (* -3 r))) (- 1 (js/Math.exp -3))))
 
 (defn- cents [ratio] (* 1200 (js/Math.log2 ratio)))
 
@@ -52,7 +59,10 @@
                          :output-channels [1 1 1 1]})))
 
 (defn- impulse-responses [sample-rate mode params]
-  (let [frames (if (< (:frequency params) 200) 131072 32768)]
+  (let [frames (cond
+                 (and (= mode "diode") (pos? (or (:resonance params) 0))) (* 2 sample-rate)
+                 (< (:frequency params) 200) 131072
+                 :else 32768)]
     (render {:sample-rate sample-rate :mode mode :params params :frames frames
              :input (h/signal {:kind :impulse :amplitude small-signal} frames)})))
 
@@ -113,19 +123,35 @@
                 "the oscillation does not decay")
             (is (and f (<= (js/Math.abs (cents (/ f cutoff))) tolerance-cents)))))))))
 
-(deftest diode-has-the-tb303-shape
-  (testing "at resonance 0 the response is Stinchcombe's TB-303 model, up to a cutoff scale"
+(deftest diode-is-the-stinchcombe-tb303
+  (let [{:keys [tolerance-db max-cutoff-per-sr]} (claims :tb303-magnitude)
+        max-k (claims :diode-max-k)
+        hpf-hz (claims :diode-hpf-hz)]
     (doseq [sr (grid [48000] [44100 48000 96000])
-            cutoff (grid [1000] [200 1000 5000])
-            :let [ir (first (impulse-responses sr "diode" {:frequency cutoff :resonance 0}))
-                  xs (filter #(< (* % cutoff) (/ sr 4)) ratios)
-                  measured (mapv #(gain-db ir (* % cutoff) sr) xs)
-                  error (fn [scale]
-                          (apply max (map #(js/Math.abs (- %2 (oracle/tb303-db {:k 0} (* scale %1))))
-                                          xs measured)))
-                  best (apply min (map #(error (* 0.005 %)) (range 160 360)))]]
-      (is (<= best (get-in claims [:tb303-shape :tolerance-db]))
-          (str "sr " sr ", cutoff " cutoff)))))
+            cutoff (grid [200 1000] [100 200 1000 2000])
+            :when (<= cutoff (* max-cutoff-per-sr sr))
+            r [0 0.5 0.9]
+            :let [k (* max-k (skew-resonance r))
+                  ir (first (impulse-responses sr "diode" {:frequency cutoff :resonance r}))]
+            x ratios
+            :when (< (* x cutoff) (/ sr 4))]
+      (is (<= (js/Math.abs (- (gain-db ir (* x cutoff) sr)
+                              (oracle/tb303-db {:k k :hpf-ratio (/ hpf-hz cutoff)} x)))
+              tolerance-db)
+          (str "sr " sr ", cutoff " cutoff ", resonance " r ", at " x " fc")))))
+
+(deftest diode-resonance-peaks-where-stinchcombe-does
+  (let [max-k (claims :diode-max-k)
+        hpf-hz (claims :diode-hpf-hz)]
+    (doseq [sr (grid [48000] [44100 96000])
+            cutoff (grid [1000 5000] [200 1000 5000 10000])
+            :let [r 0.9
+                  k (* max-k (skew-resonance r))
+                  ir (first (impulse-responses sr "diode" {:frequency cutoff :resonance r}))
+                  expected (oracle/peak-ratio #(oracle/tb303-db {:k k :hpf-ratio (/ hpf-hz cutoff)} %))]]
+      (is (<= (js/Math.abs (cents (/ (measured-peak-ratio ir cutoff sr) expected)))
+              (get-in claims [:tb303-peak :tolerance-cents]))
+          (str "sr " sr ", cutoff " cutoff ", resonance " r)))))
 
 (deftest taps-pass-dc-at-unity-and-fall-6-db-per-octave-per-stage
   (doseq [sr (grid [48000] [44100 96000])
