@@ -58,7 +58,14 @@
    :ladder   {:bound (constantly 3)
               :silent? true
               :zero-mean? true
-              :settle-s (fn [{:keys [mode]}] (if (= mode "diode") 2.5 0.5))
+              :settle-s (fn [{:keys [mode frequency detune resonance]}]
+                          (if (= mode "diode")
+                            2.5
+                            ;; Five decay times of the ringing pole; with
+                            ;; k = 4 (1 - u), it decays at u/4 of the cutoff.
+                            (let [fc (max 10 (* frequency (js/Math.pow 2 (/ detune 1200))))
+                                  u (js/Math.pow 10 (* -2.5 resonance))]
+                              (max 0.5 (/ (* 5 4) (* 2 js/Math.PI fc u))))))
               :smooth #{:drive}
               :monotone {:frequency :up}
               :monotone-within (fn [{:keys [frequency detune]} sample-rate]
@@ -180,13 +187,21 @@
     (every? #(zero? (h/peak %))
             (channels (render c (h/signal {:kind :silence} frames) frames)))))
 
+(defn- settle-s [{:keys [node params]}]
+  ((get-in claims [node :settle-s] (constantly 0.5)) params))
+
+;; Cases that ring longer are left out: rendering them costs seconds each.
+(def ^:private max-settle-s 4)
+
 (defspec zero-mean-in-no-dc-out spec-opts
-  (prop/for-all [c (gen/such-that (complement self-oscillates?) (gen-case (nodes-claiming :zero-mean?)))
+  (prop/for-all [c (gen/such-that #(and (not (self-oscillates? %)) (<= (settle-s %) max-settle-s))
+                                 (gen-case (nodes-claiming :zero-mean?))
+                                 100)
                  cycles (gen/choose 3 1000)]
     (let [window 8192
           sr (:sample-rate c)
           amplitude (get-in c [:input :amplitude])
-          settle-s ((get-in claims [(:node c) :settle-s] (constantly 0.5)) (:params c))
+          settle-s (settle-s c)
           from (* window (js/Math.ceil (/ (* settle-s sr) window)))
           n (+ from window)
           input (h/signal {:kind :sine :amplitude amplitude

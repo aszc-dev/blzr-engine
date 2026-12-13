@@ -13,6 +13,11 @@ const OVERSAMPLE = 4;
 const FIR_TAPS = 64;
 const HEADROOM = 2;
 const SELF_OSCILLATION_MARGIN = 1.03;
+// Transistor resonance raises the peak over the passband evenly, TAPER_DB per
+// unit, up to TAPER_END; above it the feedback crosses the oscillation
+// threshold and reaches SELF_OSCILLATION_MARGIN at full resonance.
+const TAPER_DB = 50;
+const TAPER_END = 0.97;
 const DIODE_MAX_K = 16.5;
 const FEEDBACK_HIGHPASS_HZ = { diode: 10, transistor: 0 };
 // DC gain of the 6, 12 and 18 dB taps: the coupled diode stages settle at 4, 3
@@ -54,6 +59,12 @@ function dSaturate(x) {
 
 function skewResonance(raw) {
     return (1 - Math.exp(-3 * raw)) / (1 - Math.exp(-3));
+}
+
+function transistorFeedback(raw) {
+    if (raw <= TAPER_END) return 1 - Math.pow(10, -TAPER_DB * raw / 20);
+    const atEnd = 1 - Math.pow(10, -TAPER_DB * TAPER_END / 20);
+    return atEnd + (SELF_OSCILLATION_MARGIN - atEnd) * (raw - TAPER_END) / (1 - TAPER_END);
 }
 
 function stageCoefficient(wc) {
@@ -154,7 +165,7 @@ class LadderProcessor extends AudioWorkletProcessor {
         } else {
             const wc = 2 * Math.PI * cutoff / this.osRate;
             this.a1 = stageCoefficient(wc);
-            this.k = raw * SELF_OSCILLATION_MARGIN * feedbackScale(wc);
+            this.k = transistorFeedback(raw) * feedbackScale(wc);
         }
     }
 

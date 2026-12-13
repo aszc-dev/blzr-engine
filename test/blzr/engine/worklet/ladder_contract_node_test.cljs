@@ -28,14 +28,19 @@
   {4 0, 1 1, 2 2, 3 3})
 
 (def ^:private claims
-  {;; The transistor mode is the Moog ladder with k = 4 * 1.03 * resonance, so
-   ;; it self-oscillates from resonance 1/1.03.
-   :transistor-feedback-per-resonance 4.12
+  {;; The transistor mode is the Moog ladder with k = 4 (1 - 10^(-50 r / 20))
+   ;; up to r = 0.97, which raises the peak evenly in dB; from there k rises
+   ;; linearly to 4 * 1.03 at r = 1, crossing the threshold k = 4 on the way.
+   :transistor-taper {:db-per-resonance 50 :end 0.97 :margin 1.03}
    ;; Discretisation lowers the response as the cutoff nears the sample rate;
    ;; the magnitude claim holds below sr/40, peak and pitch above it.
    :moog-magnitude {:tolerance-db 0.6 :max-cutoff-per-sr (/ 1 40)}
+   ;; Up to k = 3.7: closer to the threshold the response rings for seconds
+   ;; at low cutoffs, longer than the impulse responses here.
    ;; At resonance 0.9; a broader peak moves with the discretisation droop.
    :moog-peak {:tolerance-cents 10}
+   ;; The taper's purpose: each step of resonance adds the same dB to the peak.
+   :transistor-even-peak {:db-per-resonance 50 :tolerance-db 1.5}
    :oscillation {:silent-below 0.96 :sounds-from 0.98 :tolerance-cents 15}
    ;; Stinchcombe TB-303 diode ladder: k = 16.5 * skew(r), 10 Hz feedback HPF.
    :diode-max-k 16.5
@@ -44,6 +49,13 @@
    :tb303-peak {:tolerance-cents 10}
    :tap-dc {:tolerance-db 0.05}
    :tap-slope {:tolerance-db-per-octave 0.7}})
+
+(defn- transistor-k [r]
+  (let [{:keys [db-per-resonance end margin]} (claims :transistor-taper)
+        below #(* 4 (- 1 (js/Math.pow 10 (/ (* (- db-per-resonance) %) 20))))]
+    (if (<= r end)
+      (below r)
+      (+ (below end) (* (- (* 4 margin) (below end)) (/ (- r end) (- 1 end)))))))
 
 (defn- skew-resonance [r]
   (/ (- 1 (js/Math.exp (* -3 r))) (- 1 (js/Math.exp -3))))
@@ -77,35 +89,33 @@
 (def ^:private ratios [0.1 0.25 0.5 1 2 4])
 
 (deftest transistor-is-the-moog-ladder
-  (let [{:keys [tolerance-db max-cutoff-per-sr]} (claims :moog-magnitude)
-        k-per-r (claims :transistor-feedback-per-resonance)]
+  (let [{:keys [tolerance-db max-cutoff-per-sr]} (claims :moog-magnitude)]
     (doseq [sr (grid [48000] [44100 48000 96000])
             cutoff (grid [100 1000] [50 100 300 1000 2000])
             :when (<= cutoff (* max-cutoff-per-sr sr))
-            r [0 0.5 0.9]
+            r [0 0.25 0.45]
             :let [irs (impulse-responses sr "transistor" {:frequency cutoff :resonance r})]
             tap [1 2 3 4]
             x ratios
             :when (< (* x cutoff) (/ sr 4))]
       (is (<= (js/Math.abs (- (gain-db (irs (output-of-tap tap)) (* x cutoff) sr)
-                              (oracle/moog-db {:k (* k-per-r r) :n tap} x)))
+                              (oracle/moog-db {:k (transistor-k r) :n tap} x)))
               tolerance-db)
           (str "sr " sr ", cutoff " cutoff ", resonance " r ", tap " tap ", at " x " fc")))))
 
 (deftest transistor-resonance-peaks-where-the-moog-ladder-does
-  (let [k-per-r (claims :transistor-feedback-per-resonance)]
-    (doseq [sr (grid [48000] [44100 96000])
-            cutoff (grid [1000 8000] [100 1000 5000 10000])
-            :let [r 0.9
-                  ir (first (impulse-responses sr "transistor" {:frequency cutoff :resonance r}))
-                  expected (oracle/peak-ratio #(oracle/moog-db {:k (* k-per-r r) :n 4} %))]]
-      (is (<= (js/Math.abs (cents (/ (measured-peak-ratio ir cutoff sr) expected)))
-              (get-in claims [:moog-peak :tolerance-cents]))
-          (str "sr " sr ", cutoff " cutoff ", resonance " r)))))
+  (doseq [sr (grid [48000] [44100 96000])
+          cutoff (grid [1000 8000] [100 1000 5000 10000])
+          :let [r 0.9
+                ir (first (impulse-responses sr "transistor" {:frequency cutoff :resonance r}))
+                expected (oracle/peak-ratio #(oracle/moog-db {:k (transistor-k r) :n 4} %))]]
+    (is (<= (js/Math.abs (cents (/ (measured-peak-ratio ir cutoff sr) expected)))
+            (get-in claims [:moog-peak :tolerance-cents]))
+        (str "sr " sr ", cutoff " cutoff ", resonance " r))))
 
 (deftest transistor-self-oscillates-at-the-cutoff
   (let [{:keys [silent-below sounds-from tolerance-cents]} (claims :oscillation)]
-    (is (< silent-below (/ 4 (claims :transistor-feedback-per-resonance)) sounds-from)
+    (is (< (transistor-k silent-below) 4 (transistor-k sounds-from))
         "the Moog threshold k = 4 lies between the two resonances")
     (doseq [sr (grid [48000] [44100 96000])
             cutoff (grid [200 5000] [50 200 1000 5000 10000])
@@ -207,3 +217,20 @@
                 gains (mapv #(gain (js/Math.pow 10 (/ % 20))) [-80 -40 -20 -12 -6 0])]]
     (is (every? (fn [[quieter louder]] (<= louder (* quieter (+ 1 1e-4)))) (partition 2 1 gains))
         (str mode ": " gains))))
+
+(deftest transistor-resonance-raises-the-peak-evenly
+  (let [{:keys [db-per-resonance tolerance-db]} (claims :transistor-even-peak)
+        peak-over-passband
+        (fn [sr cutoff r]
+          (let [ir (first (render {:sample-rate sr :mode "transistor" :frames (* 2 sr)
+                                   :params {:frequency cutoff :resonance r}
+                                   :input (h/signal {:kind :impulse :amplitude small-signal} (* 2 sr))}))]
+            (- (gain-db ir (* cutoff (measured-peak-ratio ir cutoff sr)) sr)
+               (gain-db ir (/ cutoff 4) sr))))]
+    (doseq [sr (grid [48000] [44100 96000])
+            cutoff (grid [1000] [300 1000 3000])
+            [r0 r1] [[0.25 0.5] [0.5 0.75] [0.75 0.9]]]
+      (is (<= (js/Math.abs (- (- (peak-over-passband sr cutoff r1) (peak-over-passband sr cutoff r0))
+                              (* db-per-resonance (- r1 r0))))
+              tolerance-db)
+          (str "sr " sr ", cutoff " cutoff ", resonance " r0 " to " r1)))))
