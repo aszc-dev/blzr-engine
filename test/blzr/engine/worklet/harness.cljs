@@ -82,9 +82,10 @@
    silence past their end. `params` maps parameter keywords to a number or a
    Float32Array, which holds its last value past its end; absent ones take
    their default. `messages` are delivered to the
-   port before the first quantum. Returns a vector of outputs, each a vector
-   of channel Float32Arrays."
-  [proc-class {:keys [frames inputs params options messages output-channels]
+   port before the first quantum. From frame `disconnect-at`, rounded down to
+   a quantum, every input has no channels, as an unplugged one. Returns a
+   vector of outputs, each a vector of channel Float32Arrays."
+  [proc-class {:keys [frames inputs params options messages output-channels disconnect-at]
                :or {output-channels [1]}}]
   (let [n (* quantum (js/Math.ceil (/ frames quantum)))
         descs (descriptors proc-class)
@@ -100,8 +101,9 @@
         (handler #js {:data (clj->js m)})))
     (doseq [start (range 0 n quantum)]
       (let [view #(.subarray % start (+ start quantum))
+            unplugged? (and disconnect-at (>= start (* quantum (quot disconnect-at quantum))))
             in-js (into-array (for [chs inputs]
-                                (into-array (map view chs))))
+                                (into-array (if unplugged? [] (map view chs)))))
             out-js (into-array (for [chs out]
                                  (into-array (map view chs))))
             param-js (js-obj)]

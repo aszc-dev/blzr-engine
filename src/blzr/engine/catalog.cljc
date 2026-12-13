@@ -252,14 +252,16 @@
 
    :env {:name "Envelope Follower"
          :category :routing
-         :capability "Envelope follower: rectifies and smooths the input, with attack and release."
+         :capability "Envelope follower: rectifies and smooths the input, with attack and release. A disconnected input releases to zero."
          :worklet-name "env-follow-processor"
          :inputs [:audio-in]
          :outputs [:audio-out]
          :members [{:name :attack :kind :attribute :widget :param
-                    :default 0.005 :min 0.0001 :max 1 :step 0.0001 :label "Attack" :scale :log}
+                    :default 0.005 :min 0.0001 :max 1 :step 0.0001 :label "Attack" :scale :log
+                    :doc "Time constant of a rise, in seconds: the output covers 63 % of a step in this time, and 10–90 % in 2.2 times it."}
                    {:name :release :kind :attribute :widget :param
-                    :default 0.050 :min 0.0001 :max 5 :step 0.0001 :label "Release" :scale :log}]}
+                    :default 0.050 :min 0.0001 :max 5 :step 0.0001 :label "Release" :scale :log
+                    :doc "Time constant of a fall, in seconds: the output covers 63 % of a step in this time, and 10–90 % in 2.2 times it."}]}
 
    :ladder {:name "Ladder"
             :category :effect

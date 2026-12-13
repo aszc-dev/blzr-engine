@@ -1,6 +1,7 @@
 // Envelope follower: full-wave rectifier + one-pole LPF with split attack/release
 // coefficients. Output tracks the smoothed magnitude of the input signal, suitable
 // for driving control-rate targets (e.g. amp.gain) from an oscillating audio source.
+// A disconnected input reads as silence, so the output releases to zero.
 class EnvelopeFollower extends AudioWorkletProcessor {
     static get parameterDescriptors() {
         return [
@@ -17,17 +18,13 @@ class EnvelopeFollower extends AudioWorkletProcessor {
     process(inputs, outputs, parameters) {
         const inCh  = inputs[0] && inputs[0][0];
         const outCh = outputs[0][0];
-        if (!inCh) {
-            outCh.fill(this._env);
-            return true;
-        }
         const sr = sampleRate;
         const aArr = parameters.attack;
         const rArr = parameters.release;
         for (let i = 0; i < outCh.length; i++) {
             const a = aArr[aArr.length > 1 ? i : 0];
             const r = rArr[rArr.length > 1 ? i : 0];
-            const x = Math.abs(inCh[i]);
+            const x = inCh ? Math.abs(inCh[i]) : 0;
             const coef = x > this._env
                 ? Math.exp(-1 / (a * sr))
                 : Math.exp(-1 / (r * sr));
