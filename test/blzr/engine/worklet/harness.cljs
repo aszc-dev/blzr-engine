@@ -154,3 +154,23 @@
     (if (< i (min to (.-length a)))
       (recur (inc i) (js/Math.max m (js/Math.abs (- (aget a i) (aget a (dec i))))))
       m)))
+
+(defn magnitude-db
+  "Level in dB of the component of `a` at `frequency` (one DFT bin), relative
+   to a unit impulse. For an impulse response, the filter's gain there."
+  [^js a frequency sample-rate]
+  (let [w (/ (* 2 js/Math.PI frequency) sample-rate)]
+    (loop [i 0 re 0 im 0]
+      (if (< i (.-length a))
+        (let [x (aget a i)]
+          (recur (inc i) (+ re (* x (js/Math.cos (* w i)))) (- im (* x (js/Math.sin (* w i))))))
+        (* 10 (js/Math.log10 (+ (* re re) (* im im))))))))
+
+(defn crossing-frequency
+  "Frequency of `a` from its rising zero crossings over [from, end), or nil
+   when it crosses fewer than three times."
+  [^js a from sample-rate]
+  (let [ups (filterv #(and (<= (aget a (dec %)) 0) (> (aget a %) 0))
+                     (range (max 1 from) (.-length a)))]
+    (when (>= (count ups) 3)
+      (/ (* (dec (count ups)) sample-rate) (- (peek ups) (first ups))))))

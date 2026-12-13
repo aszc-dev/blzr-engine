@@ -9,8 +9,9 @@
                 :task (shell "npm" "run" "test:browser")}
   test:node    {:doc  "Run the worklet invariants in Node with a few cases per property"
                 :task (shell "npm" "run" "test:node")}
-  test:dsp     {:doc  "Run the worklet invariants with 1000 cases per property; DSP_SEED=n replays one"
-                :task (shell {:extra-env {"DSP_TRIALS" (or (System/getenv "DSP_TRIALS") "1000")}}
+  test:dsp     {:doc  "Run the worklet invariants with 1000 cases per property and the full contract grids; DSP_SEED=n replays one"
+                :task (shell {:extra-env {"DSP_TRIALS" (or (System/getenv "DSP_TRIALS") "1000")
+                                          "DSP_GRID"   "full"}}
                              "npm" "run" "test:node")}
   test         {:doc     "Run the JVM, browser and Node test lanes"
                 :depends [test:jvm test:browser test:node]}}}
