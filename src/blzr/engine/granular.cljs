@@ -21,16 +21,18 @@
     (.postMessage (.-port node) #js {:type "envelope" :table table})))
 
 (defn on-grains
-  "Registers `cb` to receive grain-position Float32Arrays. Fans out to any
-   previously-registered handler so a tap (blzr.engine.tap) and this
-   caller can both listen without stomping each other."
+  "Registers `cb` to receive grain-position Float32Arrays. The worklet sends
+   them only while subscribed. Fans out to any previously-registered handler
+   so a tap (blzr.engine.tap) and this caller can both listen without
+   stomping each other."
   [node cb]
   (let [prev (.. node -port -onmessage)]
     (set! (.. node -port -onmessage)
           (fn [^js e]
             (when (= "grains" (.. e -data -type))
               (cb (.. e -data -positions)))
-            (when prev (prev e))))))
+            (when prev (prev e))))
+    (.postMessage (.-port node) #js {:type "subscribe" :key "grains"})))
 
 (defn set-param!
   "k in #{:density :scan :grainMs :scanSpray :panSpray}."

@@ -10,6 +10,7 @@
 const POOL_SIZE = 64;
 const ENV_TABLE_SIZE = 1024;
 const GRAIN_MESSAGE_INTERVAL = 5; // render quanta between "grains" position posts
+const GRAINS_KEY = "grains";
 
 class GranularProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
@@ -41,7 +42,9 @@ class GranularProcessor extends AudioWorkletProcessor {
 
     this._spawnAcc = 0;
     this._quantumCount = 0;
-    this._positionsMsg = new Float32Array(POOL_SIZE);
+    this._positions = new Float32Array(POOL_SIZE);
+    this._grainsMsg = { type: GRAINS_KEY, positions: null };
+    this._grainListeners = 0;
 
     this.port.onmessage = (e) => {
       const msg = e.data;
@@ -50,6 +53,10 @@ class GranularProcessor extends AudioWorkletProcessor {
         this._frames = msg.frames;
       } else if (msg.type === "envelope") {
         this._envTable = msg.table;
+      } else if (msg.key === GRAINS_KEY && msg.type === "subscribe") {
+        this._grainListeners++;
+      } else if (msg.key === GRAINS_KEY && msg.type === "unsubscribe") {
+        this._grainListeners = Math.max(0, this._grainListeners - 1);
       }
     };
   }
@@ -135,7 +142,7 @@ class GranularProcessor extends AudioWorkletProcessor {
     }
 
     this._quantumCount++;
-    if (this._quantumCount >= GRAIN_MESSAGE_INTERVAL) {
+    if (this._grainListeners > 0 && this._quantumCount >= GRAIN_MESSAGE_INTERVAL) {
       this._quantumCount = 0;
       this._postGrainPositions();
     }
@@ -143,17 +150,18 @@ class GranularProcessor extends AudioWorkletProcessor {
     return true;
   }
 
-  // Throttled telemetry, once every GRAIN_MESSAGE_INTERVAL quanta — not on
-  // the per-sample hot path, safe to keep as its own call.
+  // Sent only while a listener has subscribed: the structured clone of
+  // postMessage allocates on the audio thread.
   _postGrainPositions() {
     let count = 0;
     for (let g = 0; g < POOL_SIZE; g++) {
       if (this._active[g]) {
-        this._positionsMsg[count] = this._frames > 0 ? this._srcPos[g] / this._frames : 0;
+        this._positions[count] = this._frames > 0 ? this._srcPos[g] / this._frames : 0;
         count++;
       }
     }
-    this.port.postMessage({ type: "grains", positions: this._positionsMsg.slice(0, count) });
+    this._grainsMsg.positions = this._positions.subarray(0, count);
+    this.port.postMessage(this._grainsMsg);
   }
 }
 

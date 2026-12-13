@@ -77,6 +77,7 @@
 ;; ---- worklet-message tap: push-driven, no rAF -----------------------------
 ;; e.g. granular grain positions. Fans out alongside any existing onmessage
 ;; handler (e.g. blzr.engine.granular/on-grains) so both get every message.
+;; The worklet sends the key only while subscribed.
 
 (defmethod tap-source :worklet-message [rt {:keys [tap/source tap/opts]}]
   (let [node (rt/get-node rt source)
@@ -88,5 +89,8 @@
             (when (= msg-key (.. e -data -type))
               (reset! value (.. e -data -positions)))
             (when prev (prev e))))
+    (.postMessage (.-port node) #js {:type "subscribe" :key msg-key})
     {:value value
-     :stop #(set! (.. node -port -onmessage) prev)}))
+     :stop (fn []
+             (.postMessage (.-port node) #js {:type "unsubscribe" :key msg-key})
+             (set! (.. node -port -onmessage) prev))}))

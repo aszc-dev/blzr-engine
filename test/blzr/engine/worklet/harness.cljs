@@ -83,9 +83,10 @@
    Float32Array, which holds its last value past its end; absent ones take
    their default. `messages` are delivered to the
    port before the first quantum. From frame `disconnect-at`, rounded down to
-   a quantum, every input has no channels, as an unplugged one. Returns a
-   vector of outputs, each a vector of channel Float32Arrays."
-  [proc-class {:keys [frames inputs params options messages output-channels disconnect-at]
+   a quantum, every input has no channels, as an unplugged one. `on-post`
+   receives what the processor posts to its port. Returns a vector of
+   outputs, each a vector of channel Float32Arrays."
+  [proc-class {:keys [frames inputs params options messages output-channels disconnect-at on-post]
                :or {output-channels [1]}}]
   (let [n (* quantum (js/Math.ceil (/ frames quantum)))
         descs (descriptors proc-class)
@@ -96,6 +97,7 @@
         inputs (mapv (fn [chs] (mapv #(padded % n 0) chs)) inputs)
         params (update-vals params #(if (number? %) % (padded % n (aget % (dec (.-length %))))))
         out (mapv (fn [c] (vec (repeatedly c #(js/Float32Array. n)))) output-channels)]
+    (when on-post (set! (.. proc -port -postMessage) on-post))
     (doseq [m messages]
       (when-let [handler (.. proc -port -onmessage)]
         (handler #js {:data (clj->js m)})))

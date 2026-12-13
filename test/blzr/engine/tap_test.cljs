@@ -101,7 +101,8 @@
   (testing "dispatches a fake port message and asserts the ratom + stop restore"
     (let [prev-called (atom nil)
           prev-handler (fn [e] (reset! prev-called e))
-          port #js {:onmessage prev-handler}
+          sent (atom [])
+          port #js {:onmessage prev-handler :postMessage #(swap! sent conj (.-type %))}
           node #js {:port port}
           rt {:nodes (doto (js/Map.) (.set "n1" node))}
           {:keys [value stop]} (tap/tap-source rt {:tap/type :worklet-message :tap/source "n1"})
@@ -112,4 +113,5 @@
       (is (identical? positions @value))
       (is (some? @prev-called) "fan-out should still call the previous handler")
       (stop)
-      (is (identical? prev-handler (.-onmessage port)) "stop should restore the previous handler"))))
+      (is (identical? prev-handler (.-onmessage port)) "stop should restore the previous handler")
+      (is (= ["subscribe" "unsubscribe"] @sent) "the tap subscribes while it listens"))))
