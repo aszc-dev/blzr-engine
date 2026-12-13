@@ -128,7 +128,7 @@ class LadderProcessor extends AudioWorkletProcessor {
             this.hpX = fb;
             this.hpY = hp;
         }
-        const y0 = HEADROOM * saturate((drive * x - hp) / HEADROOM);
+        const y0 = HEADROOM * saturate(drive * (x - hp) / HEADROOM) / drive;
         if (this.mode === "diode") {
             const b0 = this.b0;
             y[1] += 2 * b0 * (y0 - y[1] + y[2]);
@@ -164,7 +164,7 @@ class LadderProcessor extends AudioWorkletProcessor {
                     resonance[resonance.length > 1 ? i : 0]);
             }
             const d = drive[drive.length > 1 ? i : 0];
-            const scale = this.gain / d;
+            const scale = this.gain;
             this.inPos = this.inPos === phaseLen - 1 ? 0 : this.inPos + 1;
             hist[this.inPos] = input ? input[i] * OVERSAMPLE : 0;
 
