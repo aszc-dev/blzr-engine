@@ -13,5 +13,7 @@
                 :task (shell {:extra-env {"DSP_TRIALS" (or (System/getenv "DSP_TRIALS") "1000")
                                           "DSP_GRID"   "full"}}
                              "npm" "run" "test:node")}
+  dsp:range-map {:doc  "Sweep every worklet parameter along its slider and measure how evenly it changes the sound; writes target/range-map.edn"
+                 :task (shell "sh" "-c" "npx shadow-cljs compile range-map && node target/range-map.js")}
   test         {:doc     "Run the JVM, browser and Node test lanes"
                 :depends [test:jvm test:browser test:node]}}}

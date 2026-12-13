@@ -7,4 +7,8 @@
 
   :node-test {:target    :node-test
               :output-to "target/node-test.js"
-              :ns-regexp "-node-test$"}}}
+              :ns-regexp "-node-test$"}
+
+  :range-map {:target    :node-script
+              :main      blzr.engine.worklet.range-map/main
+              :output-to "target/range-map.js"}}}
