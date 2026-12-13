@@ -44,7 +44,7 @@
 ;; a parameter to the direction the output energy moves when it rises, for
 ;; parameters `:monotone-within` accepts at the given sample rate.
 ;; `:self-oscillates?` marks parameters where the output no longer follows
-;; the input, which the DC and monotonicity claims do not cover.
+;; the input, which the DC, monotonicity and transient claims do not cover.
 (def ^:private claims
   {:mul      {:bound (fn [{:keys [b]} in] (* in (js/Math.abs (js/Math.fround b))))
               :silent? true
@@ -252,7 +252,7 @@
               (audio-params node)))))
 
 (defspec gain-changes-add-no-transient spec-opts
-  (prop/for-all [c (gen-change (nodes-claiming :smooth))]
+  (prop/for-all [c (gen/such-that (complement self-oscillates?) (gen-change (nodes-claiming :smooth)))]
     (let [{:keys [node params sample-rate to]} c
           settle (+ change-at (* 6 smoothing-tc sample-rate))
           input (h/signal (assoc (:input c) :kind :sine) change-frames)
