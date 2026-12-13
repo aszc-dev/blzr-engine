@@ -12,6 +12,9 @@ const FIR_TAPS = 64;
 const HEADROOM = 2;
 const SELF_OSCILLATION_MARGIN = 1.03;
 const FEEDBACK_HIGHPASS_HZ = { diode: 150, transistor: 0 };
+// DC gain of the 6, 12 and 18 dB taps: the coupled diode stages settle at 4, 3
+// and 2 times the last one.
+const TAP_DC_GAIN = { diode: [4, 3, 2], transistor: [1, 1, 1] };
 
 function designAntialiasFir() {
     const h = new Float64Array(FIR_TAPS);
@@ -95,6 +98,7 @@ class LadderProcessor extends AudioWorkletProcessor {
     setMode(mode) {
         if (!(mode in FEEDBACK_HIGHPASS_HZ)) return;
         this.mode = mode;
+        this.tapScale = TAP_DC_GAIN[mode].map((g) => 1 / g);
         const fc = FEEDBACK_HIGHPASS_HZ[mode];
         this.hpCoef = fc > 0 ? Math.exp(-2 * Math.PI * fc / this.osRate) : 1;
     }
@@ -177,9 +181,9 @@ class LadderProcessor extends AudioWorkletProcessor {
                 this.tick(xs, d);
                 const pos = this.historyPos;
                 down[0][pos] = y[4] * scale;
-                down[1][pos] = y[1] * scale;
-                down[2][pos] = y[2] * scale;
-                down[3][pos] = y[3] * scale;
+                down[1][pos] = y[1] * scale * this.tapScale[0];
+                down[2][pos] = y[2] * scale * this.tapScale[1];
+                down[3][pos] = y[3] * scale * this.tapScale[2];
                 this.historyPos = pos === FIR_TAPS - 1 ? 0 : pos + 1;
             }
 
