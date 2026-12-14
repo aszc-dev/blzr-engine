@@ -134,27 +134,39 @@
 
 ;; Envelope follower
 
-(defn- env-step-render [attack release]
-  (let [high (js/Math.round (* 8 attack sample-rate))
-        frames (js/Math.ceil (+ high (* 8 release sample-rate)))
+(defn- lag-step-render
+  "A unit step held long enough to cover 10–90 % at `up`, then released, through
+   a lag processor whose rise and fall parameters are `up-key` and `down-key`."
+  [worklet-name [up-key up] [down-key down]]
+  (let [high (js/Math.round (* 4 up sample-rate))
+        frames (js/Math.ceil (+ high (* 4 down sample-rate)))
         input (doto (js/Float32Array. frames) (.fill 1 0 high))]
     {:high high
-     :out (ffirst (h/render (processor "env-follow-processor")
+     :out (ffirst (h/render (processor worklet-name)
                             {:frames frames :inputs [[input]]
-                             :params {:attack attack :release release}}))}))
+                             :params {up-key up down-key down}}))}))
 
 (defn- first-frame [pred ^js a from]
   (some #(when (pred (aget a %)) %) (range from (.-length a))))
 
-(defn- env-time [param]
+(defn- lag-time
+  "log2 seconds of the 10–90 % rise (`param` = `up-key`) or the 90–10 % fall,
+   with the other time constant at `other`."
+  [worklet-name up-key down-key other param]
   (fn [v]
-    (let [{:keys [high out]} (env-step-render (if (= param :attack) v 0.005)
-                                              (if (= param :release) v 0.05))
-          [from a b cross] (if (= param :attack)
+    (let [rising? (= param up-key)
+          {:keys [high out]} (lag-step-render worklet-name
+                                              [up-key (if rising? v other)]
+                                              [down-key (if rising? other v)])
+          [from a b cross] (if rising?
                              [0 0.1 0.9 >=]
                              [high 0.9 0.1 <=])
           frames (- (first-frame #(cross % b) out from) (first-frame #(cross % a) out from))]
       {:log2-s (js/Math.log2 (/ (max frames 1) sample-rate))})))
+
+(def ^:private env-time (partial lag-time "env-follow-processor" :attack :release 0.005))
+
+(def ^:private slew-time (partial lag-time "slew-processor" :rise :fall 0.005))
 
 ;; Granular
 
@@ -227,6 +239,8 @@
    {:node :ladder :param :drive :label "transistor, sine -26 dBFS" :measure (ladder-drive "transistor" 0.05)}
    {:node :env :param :attack :label "10-90 % rise" :measure (env-time :attack)}
    {:node :env :param :release :label "90-10 % fall" :measure (env-time :release)}
+   {:node :slew :param :rise :label "10-90 % rise" :measure (slew-time :rise)}
+   {:node :slew :param :fall :label "90-10 % fall" :measure (slew-time :fall)}
    {:node :granular :param :density :label "grain 80 ms" :measure (granular-overlap :density)}
    {:node :granular :param :grainMs :label "density 20/s" :measure (granular-overlap :grainMs)}
    {:node :granular :param :scanSpray :label "read positions" :measure granular-scan-spread}
