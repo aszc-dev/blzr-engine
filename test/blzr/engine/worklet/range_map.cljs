@@ -225,6 +225,49 @@
   (let [[[left right]] (granular-render {:density 50 :grainMs 80 :scanSpray 0.5 :panSpray v} nil)]
     {:width (- 1 (correlation left right sample-rate))}))
 
+;; VCO
+
+(defn- vco-render [params frames & [fm]]
+  (h/render (processor "vco-processor")
+            {:frames frames :inputs [(when fm [fm]) nil] :params params
+             :output-channels [1 1 1 1]}))
+
+(defn- pulse-at [pw]
+  (get-in (vco-render {:frequency (/ (* fundamental-bin sample-rate) fft-size) :pw pw} (* 2 fft-size))
+          [1 0]))
+
+(defn- fundamental-power [^js pulse]
+  (let [spectrum (h/power-spectrum (.subarray pulse fft-size) fft-size)]
+    (reduce + (map #(aget spectrum %) (range (- fundamental-bin 3) (+ fundamental-bin 4))))))
+
+(defn- vco-pulse
+  "AC level of the pulse and level of its fundamental, in dB against the
+   square wave's."
+  [pw]
+  (let [pulse (pulse-at pw)
+        ac (js/Math.sqrt (max 0 (- (js/Math.pow (h/rms pulse fft-size) 2)
+                                   (js/Math.pow (h/mean pulse fft-size) 2))))]
+    {:ac-db (db (max 1e-6 ac))
+     :fundamental-db (* 10 (js/Math.log10 (max 1e-12 (/ (fundamental-power pulse)
+                                                        (fundamental-power (pulse-at 0.5))))))}))
+
+(defn- vco-fm-spread
+  "log2 of the RMS spread of the sine's spectrum around its centroid, with a
+   modulator at the carrier frequency (1:1)."
+  [index]
+  (let [f0 (/ (* fundamental-bin sample-rate) fft-size)
+        frames (* 4 fft-size)
+        modulator (h/signal {:kind :sine :frequency f0 :sample-rate sample-rate} frames)
+        [_ _ _ [sine]] (vco-render {:frequency f0 :index index} frames modulator)
+        spectrum (h/power-spectrum (.subarray sine fft-size) fft-size)
+        bins (range (.-length spectrum))
+        total (reduce + (map #(aget spectrum %) bins))
+        hz #(/ (* % sample-rate) fft-size)
+        centroid (/ (reduce + (map #(* (hz %) (aget spectrum %)) bins)) total)
+        spread (js/Math.sqrt (/ (reduce + (map #(* (js/Math.pow (- (hz %) centroid) 2) (aget spectrum %)) bins))
+                                total))]
+    {:log2-spread (js/Math.log2 (max spread 1))}))
+
 ;; Sweeps
 
 (def sweeps
@@ -241,6 +284,8 @@
    {:node :env :param :release :label "90-10 % fall" :measure (env-time :release)}
    {:node :slew :param :rise :label "10-90 % rise" :measure (slew-time :rise)}
    {:node :slew :param :fall :label "90-10 % fall" :measure (slew-time :fall)}
+   {:node :vco :param :pw :label "pulse, 111 Hz" :measure vco-pulse}
+   {:node :vco :param :index :label "sine, 1:1 modulator" :measure vco-fm-spread}
    {:node :granular :param :density :label "grain 80 ms" :measure (granular-overlap :density)}
    {:node :granular :param :grainMs :label "density 20/s" :measure (granular-overlap :grainMs)}
    {:node :granular :param :scanSpray :label "read positions" :measure granular-scan-spread}
