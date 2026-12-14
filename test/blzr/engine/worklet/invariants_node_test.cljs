@@ -55,6 +55,15 @@
               :monotone {:attack :down :release :up}}
    ;; Uncompensated Stinchcombe diode (with 10 Hz feedback HPF) and Moog
    ;; transistor ladders; a fast cutoff sweep at full resonance stays below 3.
+   ;; The invariant cases feed the same signal to the signal and trigger inputs.
+   :hold     {:bound (fn [_ in] in)
+              :silent? true}
+   :slew     {:bound (fn [_ in] in)
+              :silent? true
+              :monotone {:rise :down :fall :up}}
+   :cmp      {:bound (constantly 1)
+              :monotone {:threshold :down}
+              :monotone-within (fn [{:keys [threshold]} _] (>= threshold 0))}
    :ladder   {:bound (constantly 3)
               :silent? true
               :zero-mean? true
@@ -136,7 +145,7 @@
         sample (h/signal {:kind :noise :seed seed} sample-rate)]
     (h/render (processor node sample-rate seed)
               {:frames frames
-               :inputs (when (seq (:inputs spec)) [[input]])
+               :inputs (vec (repeat (count (:inputs spec)) [input]))
                :params audio-params
                :options (not-empty (select-keys params option-keys))
                :output-channels (output-channels spec)

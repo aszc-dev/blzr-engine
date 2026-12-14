@@ -263,6 +263,55 @@
                     :default 0.050 :min 0.0001 :max 5 :step 0.0001 :label "Release" :scale :log
                     :doc "Time constant of a fall, in seconds: the output covers 63 % of a step in this time, and 10–90 % in 2.2 times it."}]}
 
+   :hold {:name "Sample & Hold"
+          :category :routing
+          :capability "Samples the input on each rising edge of the trigger and holds it (sample), or follows the input while the trigger is high (track)."
+          :worklet-name "sample-hold-processor"
+          :worklet-options {:numberOfInputs 2
+                            :channelCount 1
+                            :channelCountMode "explicit"}
+          :processor-options [:mode]
+          :inputs [:audio-in :trig]
+          :input-indices {:audio-in 0 :trig 1}
+          :outputs [:audio-out]
+          :members [{:name :mode :kind :attribute :widget :enum
+                     :enum ["sample" "track"] :default "sample" :label "Mode"
+                     :doc "The trigger goes high at 0.5 and low below 0.25. Sample holds the input from each rising edge; track follows it while the trigger is high."}]}
+
+   :slew {:name "Slew"
+          :category :routing
+          :capability "Slew limiter: smooths a signal with separate rise and fall times, without rectifying it. A disconnected input falls to zero."
+          :worklet-name "slew-processor"
+          :inputs [:audio-in]
+          :outputs [:audio-out]
+          :members [{:name :rise :kind :attribute :widget :param
+                     :default 0.05 :min 0.0001 :max 10 :step 0.0001 :label "Rise" :scale :log
+                     :doc "Time constant of a rise, in seconds: the output covers 63 % of a step in this time, and 10–90 % in 2.2 times it."}
+                    {:name :fall :kind :attribute :widget :param
+                     :default 0.05 :min 0.0001 :max 10 :step 0.0001 :label "Fall" :scale :log
+                     :doc "Time constant of a fall, in seconds: the output covers 63 % of a step in this time, and 10–90 % in 2.2 times it."}]}
+
+   :cmp {:name "Comparator"
+         :category :routing
+         :capability "Turns a signal into a gate (1 above the threshold, 0 below) and a trigger pulse on each rising edge."
+         :worklet-name "comparator-processor"
+         :worklet-options {:numberOfOutputs 2
+                           :outputChannelCount [1 1]}
+         :inputs [:audio-in]
+         :outputs [:gate :trig]
+         :output-indices {:gate 0 :trig 1}
+         :output-labels {:gate "Gate" :trig "Trig"}
+         :members [{:name :threshold :kind :attribute :widget :param
+                    :default 0.5 :min -1 :max 1 :step 0.001 :label "Threshold"
+                    :spec-min f32-min :spec-max f32-max
+                    :doc "Level the input is compared with. Connect a signal to move it; the slider reaches ±1."}
+                   {:name :hysteresis :kind :attribute :widget :param
+                    :default 0.01 :min 0 :max 1 :step 0.001 :label "Hyst"
+                    :doc "Width of the band around the threshold: the gate rises above threshold + hysteresis/2 and falls below threshold − hysteresis/2."}
+                   {:name :length :kind :attribute :widget :param
+                    :default 10 :min 1 :max 1000 :step 1 :label "Trig ms" :scale :log
+                    :doc "Length of the trigger pulse in milliseconds. A new rising edge restarts it."}]}
+
    :ladder {:name "Ladder"
             :category :effect
             :capability "Four-pole ladder lowpass with saturating feedback: diode (TB-303) or transistor (Moog) mode, with 6, 12 and 18 dB taps."
