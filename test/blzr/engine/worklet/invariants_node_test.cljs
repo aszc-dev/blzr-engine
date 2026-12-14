@@ -64,6 +64,10 @@
    :cmp      {:bound (constantly 1)
               :monotone {:threshold :down}
               :monotone-within (fn [{:keys [threshold]} _] (>= threshold 0))}
+   ;; Within ±1 at a constant frequency (see the VCO contract). FM that
+   ;; changes the slope within a sample and sync near Nyquist leave corners
+   ;; uncorrected; a search over the parameter space peaked at 1.3.
+   :vco      {:bound (constantly 1.5)}
    :ladder   {:bound (constantly 3)
               :silent? true
               :zero-mean? true

@@ -312,6 +312,32 @@
                     :default 10 :min 1 :max 1000 :step 1 :label "Trig ms" :scale :log
                     :doc "Length of the trigger pulse in milliseconds. A new rising edge restarts it."}]}
 
+   :vco {:name "VCO"
+         :category :source
+         :capability "Band-limited oscillator with saw, pulse, triangle and sine outputs, pulse width, hard sync and through-zero linear FM."
+         :worklet-name "vco-processor"
+         :worklet-options {:numberOfInputs 2
+                           :numberOfOutputs 4
+                           :outputChannelCount [1 1 1 1]
+                           :channelCount 1
+                           :channelCountMode "explicit"}
+         :inputs [:fm :sync]
+         :input-indices {:fm 0 :sync 1}
+         :outputs [:audio-out :pulse :tri :sine]
+         :output-indices {:audio-out 0 :pulse 1 :tri 2 :sine 3}
+         :output-labels {:audio-out "Saw" :pulse "Pulse" :tri "Tri" :sine "Sine"}
+         :members [{:name :frequency :kind :attribute :widget :param
+                    :default 220 :min 0 :max 20000 :label "Freq" :scale :log}
+                   {:name :detune :kind :attribute :widget :param
+                    :default 0 :min -4800 :max 4800 :step 1 :label "Detune"
+                    :doc "Pitch offset in cents. Connect a signal for exponential FM."}
+                   {:name :pw :kind :attribute :widget :param
+                    :default 0.5 :min 0 :max 1 :step 0.001 :label "PW"
+                    :doc "Share of the cycle the pulse is high. The pulse swings ±1, so its mean moves with the width (2·PW − 1)."}
+                   {:name :index :kind :attribute :widget :param
+                    :default 0 :min 0 :max 10 :step 0.001 :label "FM Index" :scale :log
+                    :doc "Depth of the FM input: the frequency becomes Freq · (1 + Index · FM). Past −1 it goes through zero and the phase runs backwards."}]}
+
    :ladder {:name "Ladder"
             :category :effect
             :capability "Four-pole ladder lowpass with saturating feedback: diode (TB-303) or transistor (Moog) mode, with 6, 12 and 18 dB taps."

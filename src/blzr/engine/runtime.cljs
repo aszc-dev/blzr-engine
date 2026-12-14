@@ -95,7 +95,8 @@
    "ladder-processor.js"
    "sample-hold-processor.js"
    "slew-processor.js"
-   "comparator-processor.js"])
+   "comparator-processor.js"
+   "vco-processor.js"])
 
 (defn add-worklet-module!
   "Loads one AudioWorklet module into the runtime's context; returns a Promise
