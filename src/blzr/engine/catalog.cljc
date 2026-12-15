@@ -356,7 +356,7 @@
 
    :ladder {:name "Ladder"
             :category :effect
-            :capability "Four-pole ladder lowpass with saturating feedback: diode (TB-303) or transistor (Moog) mode, with 6, 12 and 18 dB taps."
+            :capability "Four-pole ladder lowpass with saturating feedback: diode (TB-303), transistor (Moog) or ota (IR3109/CEM3320) mode, with 6, 12 and 18 dB taps."
             :worklet-name "ladder-processor"
             :worklet-options {:numberOfOutputs 4
                               :outputChannelCount [1 1 1 1]
@@ -368,7 +368,50 @@
             :output-indices {:audio-out 0 :lp1 1 :lp2 2 :lp3 3}
             :output-labels {:audio-out "24dB" :lp1 "6dB" :lp2 "12dB" :lp3 "18dB"}
             :members [{:name :mode :kind :attribute :widget :enum
-                       :enum ["diode" "transistor"] :default "diode" :label "Mode"}
+                       :enum ["diode" "transistor" "ota"] :default "diode" :label "Mode"}
+                      {:name :frequency :kind :attribute :widget :param
+                       :default 1000 :min 10 :max 20000 :label "Cutoff" :scale :log}
+                      {:name :detune :kind :attribute :widget :param
+                       :default 0 :min -9600 :max 9600 :step 1 :label "Detune"}
+                      {:name :resonance :kind :attribute :widget :param
+                       :default 0 :min 0 :max 1 :step 0.001 :label "Resonance"}
+                      {:name :drive :kind :attribute :widget :param
+                       :default 1 :min 0.5 :max 20 :step 0.01 :label "Drive" :scale :log}]}
+
+   :svf {:name "SVF"
+         :category :effect
+         :capability "Two-pole state variable filter with saturating integrators: lowpass, highpass, bandpass and notch outputs simultaneously."
+         :worklet-name "svf-processor"
+         :worklet-options {:numberOfOutputs 4
+                           :outputChannelCount [1 1 1 1]
+                           :channelCount 1
+                           :channelCountMode "explicit"}
+         :inputs [:audio-in]
+         :outputs [:audio-out :hp :bp :notch]
+         :output-indices {:audio-out 0 :hp 1 :bp 2 :notch 3}
+         :output-labels {:audio-out "LP" :hp "HP" :bp "BP" :notch "Notch"}
+         :members [{:name :frequency :kind :attribute :widget :param
+                    :default 1000 :min 10 :max 20000 :label "Cutoff" :scale :log}
+                   {:name :detune :kind :attribute :widget :param
+                    :default 0 :min -9600 :max 9600 :step 1 :label "Detune"}
+                   {:name :resonance :kind :attribute :widget :param
+                    :default 0 :min 0 :max 1 :step 0.001 :label "Resonance"}
+                   {:name :drive :kind :attribute :widget :param
+                    :default 1 :min 0.5 :max 20 :step 0.01 :label "Drive" :scale :log}]}
+
+   :korg35 {:name "Korg35"
+            :category :effect
+            :capability "Two-pole Sallen-Key filter with diode feedback clipping (MS-20): lowpass or highpass without passband loss."
+            :worklet-name "korg35-processor"
+            :worklet-options {:numberOfOutputs 1
+                              :outputChannelCount [1]
+                              :channelCount 1
+                              :channelCountMode "explicit"}
+            :processor-options [:mode]
+            :inputs [:audio-in]
+            :outputs [:audio-out]
+            :members [{:name :mode :kind :attribute :widget :enum
+                       :enum ["lowpass" "highpass"] :default "lowpass" :label "Mode"}
                       {:name :frequency :kind :attribute :widget :param
                        :default 1000 :min 10 :max 20000 :label "Cutoff" :scale :log}
                       {:name :detune :kind :attribute :widget :param

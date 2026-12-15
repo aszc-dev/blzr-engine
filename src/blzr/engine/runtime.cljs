@@ -93,6 +93,8 @@
    "env-follow-processor.js"
    "granular-processor.js"
    "ladder-processor.js"
+   "svf-processor.js"
+   "korg35-processor.js"
    "sample-hold-processor.js"
    "slew-processor.js"
    "comparator-processor.js"
@@ -622,6 +624,21 @@
    :source-handle source-handle
    :target-handle target-handle})
 
+(defn- sync-active-outputs!
+  [{:keys [nodes node-types edges node-specs]} source-id]
+  (let [src-type (.get node-types source-id)
+        src-spec (get node-specs src-type)]
+    (when (and (:worklet-name src-spec) (> (count (:outputs src-spec)) 1))
+      (when-let [node (.get nodes source-id)]
+        (when-let [port (.-port node)]
+          (let [idx-map (:output-indices src-spec)
+                mask (reduce (fn [m {:keys [source-handle]}]
+                               (let [idx (or (handle->index idx-map source-handle) 0)]
+                                 (bit-or m (bit-shift-left 1 idx))))
+                             0
+                             (filter #(= source-id (:source-id %)) @edges))]
+            (.postMessage port #js {:activeOutputs mask})))))))
+
 (defn connect!
   [{:keys [node-types edges node-specs] :as rt} {:keys [source-id target-id source-handle target-handle] :as edge}]
   (let [tgt-type (.get node-types target-id)]
@@ -669,7 +686,8 @@
                   (.connect src tgt)
                   (log/info :audio {:msg "Connected Audio"
                                     :from source-id :to target-id :input handle-name})))
-              (swap! edges conj (edge-record edge)))
+              (swap! edges conj (edge-record edge))
+              (sync-active-outputs! rt source-id))
 
             (catch js/Error e
               (log/error :audio {:msg "Connection Failed" :error e})))
@@ -680,6 +698,7 @@
   [{:keys [node-types edges node-specs] :as rt} {:keys [source-id target-id source-handle target-handle] :as edge}]
   (let [tgt-type (.get node-types target-id)]
     (swap! edges disj (edge-record edge))
+    (sync-active-outputs! rt source-id)
     (when-not (and tgt-type (events/event-edge? node-specs tgt-type target-handle))
       (let [src (resolve-source-node rt source-id source-handle target-handle)
             {tgt :node aux-tgt? :aux?} (resolve-target-node rt target-id target-handle)]

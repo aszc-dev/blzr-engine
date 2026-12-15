@@ -71,20 +71,46 @@
    :ladder   {:bound (constantly 3)
               :silent? true
               :zero-mean? true
-              :settle-s (fn [{:keys [mode frequency detune resonance]}]
+              :settle-s (fn [{:keys [mode frequency detune resonance drive]}]
                           (if (= mode "diode")
                             2.5
                             ;; Five decay times of the ringing pole; with
                             ;; k = 4 (1 - u), it decays at u/4 of the cutoff.
                             (let [fc (max 10 (* frequency (js/Math.pow 2 (/ detune 1200))))
-                                  u (js/Math.pow 10 (* -2.5 resonance))]
-                              (max 0.5 (/ (* 5 4) (* 2 js/Math.PI fc u))))))
+                                  u (js/Math.pow 10 (* -2.5 resonance))
+                                  stretch (if (= mode "ota") (max 1 (/ drive 2)) 1)]
+                              (max 0.5 (/ (* 5 4 stretch) (* 2 js/Math.PI fc u))))))
               :smooth #{:drive}
               :monotone {:frequency :up}
               :monotone-within (fn [{:keys [frequency detune]} sample-rate]
                                  (<= (* frequency (js/Math.pow 2 (/ detune 1200))) (/ sample-rate 4)))
               :self-oscillates? (fn [{:keys [mode resonance]}]
-                                  (and (= mode "transistor") (>= resonance 0.95)))}
+                                  (and (#{"transistor" "ota"} mode) (>= resonance 0.95)))}
+   :svf      {:bound (constantly 6)
+              :silent? true
+              :zero-mean? true
+              :settle-s (fn [{:keys [frequency detune resonance drive]}]
+                          (let [fc (max 10 (* frequency (js/Math.pow 2 (/ detune 1200))))
+                                two-r (* js/Math.SQRT2 (js/Math.pow 10 (* -2 resonance)))]
+                            (max 0.5 (/ (* 10 (max 1 (/ drive 2))) (* 2 js/Math.PI fc two-r)))))
+              :smooth #{:drive}
+              :monotone {:frequency :up}
+              :monotone-within (fn [{:keys [frequency detune]} sample-rate]
+                                 (<= (* frequency (js/Math.pow 2 (/ detune 1200))) (/ sample-rate 4)))
+              :self-oscillates? (fn [{:keys [resonance]}] (>= resonance 0.95))}
+   :korg35   {:bound (constantly 6)
+              :silent? true
+              :zero-mean? true
+              :settle-s (fn [{:keys [frequency detune resonance]}]
+                          (let [fc (max 10 (* frequency (js/Math.pow 2 (/ detune 1200))))
+                                two-minus-k (* 2 (js/Math.pow 10 (* -2 resonance)))]
+                            (max 0.5 (/ 10 (* 2 js/Math.PI fc two-minus-k)))))
+              :smooth #{:drive}
+              :monotone {:frequency :up}
+              :monotone-within (fn [{:keys [mode frequency detune]} sample-rate]
+                                 (and (= mode "lowpass")
+                                      (<= (* frequency (js/Math.pow 2 (/ detune 1200))) (/ sample-rate 4))))
+              :self-oscillates? (fn [{:keys [resonance]}] (>= resonance 0.95))}
    ;; Each filter's L1 norm times its scale, at 96 kHz where both are largest.
    :noise    {:bound (fn [{:keys [type]} _] ({"white" 1 "pink" 11.28 "brown" 4.95} type))}
    :granular {:bound (fn [{:keys [density grainMs]} in]

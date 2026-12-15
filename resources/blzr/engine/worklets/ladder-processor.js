@@ -12,6 +12,7 @@
 const OVERSAMPLE = 4;
 const FIR_TAPS = 64;
 const HEADROOM = 2;
+const OTA_FB_HEADROOM = 0.5;
 const SELF_OSCILLATION_MARGIN = 1.03;
 // Transistor resonance raises the peak over the passband evenly, TAPER_DB per
 // unit, up to TAPER_END; above it the feedback crosses the oscillation
@@ -19,10 +20,8 @@ const SELF_OSCILLATION_MARGIN = 1.03;
 const TAPER_DB = 50;
 const TAPER_END = 0.97;
 const DIODE_MAX_K = 16.5;
-const FEEDBACK_HIGHPASS_HZ = { diode: 10, transistor: 0 };
-// DC gain of the 6, 12 and 18 dB taps: the coupled diode stages settle at 4, 3
-// and 2 times the last one.
-const TAP_DC_GAIN = { diode: [4, 3, 2], transistor: [1, 1, 1] };
+const FEEDBACK_HIGHPASS_HZ = { diode: 10, transistor: 0, ota: 0 };
+const TAP_DC_GAIN = { diode: [4, 3, 2], transistor: [1, 1, 1], ota: [1, 1, 1] };
 
 function designAntialiasFir() {
     const h = new Float64Array(FIR_TAPS);
@@ -129,14 +128,27 @@ class LadderProcessor extends AudioWorkletProcessor {
         this.da3 = 0;
         this.da4 = 0;
         this.G4 = 0;
+        this.otaG = 0;
+        this.otaInv1pG = 1;
+        this.otaG4 = 0;
         this.hpG = 0;
         this.hpGain = 1;
         this.hpS = 0;
         this.a1 = 0;
         this.k = 0;
+        this.activeMask = 15;
         this.setMode((options && options.processorOptions && options.processorOptions.mode) || "diode");
         this.port.onmessage = (e) => {
-            if (e.data && e.data.mode) this.setMode(e.data.mode);
+            if (!e.data) return;
+            if (e.data.mode) this.setMode(e.data.mode);
+            if (typeof e.data.activeOutputs === "number") {
+                const next = e.data.activeOutputs | 0;
+                const added = next & ~this.activeMask;
+                for (let o = 0; o < 4; o++) {
+                    if (added & (1 << o)) this.downHistory[o].fill(0);
+                }
+                this.activeMask = next;
+            }
         };
     }
 
@@ -182,6 +194,15 @@ class LadderProcessor extends AudioWorkletProcessor {
             this.da1 = a1;
             this.G4 = a1 * a2 * a3 * a4;
             this.k = DIODE_MAX_K * skewResonance(raw);
+        } else if (this.mode === "ota") {
+            const g = Math.tan(Math.PI * cutoff / this.osRate);
+            const inv1pG = 1 / (1 + g);
+            const G = g * inv1pG;
+            this.g = g;
+            this.otaG = G;
+            this.otaInv1pG = inv1pG;
+            this.otaG4 = G * G * G * G;
+            this.k = 4 * transistorFeedback(raw);
         } else {
             const wc = 2 * Math.PI * cutoff / this.osRate;
             this.a1 = stageCoefficient(wc);
@@ -224,6 +245,82 @@ class LadderProcessor extends AudioWorkletProcessor {
             y[2] = y2;
             y[3] = y3;
             y[4] = y4;
+        } else if (this.mode === "ota") {
+            const s = this.s;
+            const g = this.g;
+            const G = this.otaG;
+            const inv1pG = this.otaInv1pG;
+            const k = this.k;
+            const S1 = s[1] * inv1pG;
+            const S2 = s[2] * inv1pG;
+            const S3 = s[3] * inv1pG;
+            const S4 = s[4] * inv1pG;
+            const S = G * (G * (G * S1 + S2) + S3) + S4;
+            let y4 = (this.otaG4 * x + S) / (1 + k * this.otaG4);
+            let y1 = G * (x - k * y4) + S1;
+            let y2 = G * y1 + S2;
+            let y3 = G * y2 + S3;
+            const invH = drive / HEADROOM;
+            const hOverD = HEADROOM / drive;
+            const invFbH = drive / OTA_FB_HEADROOM;
+            const fbHOverD = OTA_FB_HEADROOM / drive;
+            for (let iter = 0; iter < 2; iter++) {
+                const ufb = y4 * invFbH;
+                const invFb = 1 / Math.sqrt(1 + ufb * ufb);
+                const fb = fbHOverD * ufb * invFb;
+                const dfb = invFb * invFb * invFb;
+
+                const u1 = (x - k * fb - y1) * invH;
+                const u2 = (y1 - y2) * invH;
+                const u3 = (y2 - y3) * invH;
+                const u4 = (y3 - y4) * invH;
+
+                const iv1 = 1 / Math.sqrt(1 + u1 * u1);
+                const iv2 = 1 / Math.sqrt(1 + u2 * u2);
+                const iv3 = 1 / Math.sqrt(1 + u3 * u3);
+                const iv4 = 1 / Math.sqrt(1 + u4 * u4);
+
+                const r1 = y1 - s[1] - g * hOverD * u1 * iv1;
+                const r2 = y2 - s[2] - g * hOverD * u2 * iv2;
+                const r3 = y3 - s[3] - g * hOverD * u3 * iv3;
+                const r4 = y4 - s[4] - g * hOverD * u4 * iv4;
+
+                const g1 = g * iv1 * iv1 * iv1;
+                const g2 = g * iv2 * iv2 * iv2;
+                const g3 = g * iv3 * iv3 * iv3;
+                const g4 = g * iv4 * iv4 * iv4;
+
+                const inv1 = 1 / (1 + g1);
+                const inv2 = 1 / (1 + g2);
+                const inv3 = 1 / (1 + g3);
+                const inv4 = 1 / (1 + g4);
+
+                const a1 = g1 * inv1;
+                const a2 = g2 * inv2;
+                const a3 = g3 * inv3;
+                const a4 = g4 * inv4;
+
+                const alpha1 = -k * dfb * a1;
+                const beta1 = -r1 * inv1;
+                const alpha2 = a2 * alpha1;
+                const beta2 = a2 * beta1 - r2 * inv2;
+                const alpha3 = a3 * alpha2;
+                const beta3 = a3 * beta2 - r3 * inv3;
+                const dy4 = (a4 * beta3 - r4 * inv4) / (1 - a4 * alpha3);
+
+                y1 += alpha1 * dy4 + beta1;
+                y2 += alpha2 * dy4 + beta2;
+                y3 += alpha3 * dy4 + beta3;
+                y4 += dy4;
+            }
+            s[1] = 2 * y1 - s[1];
+            s[2] = 2 * y2 - s[2];
+            s[3] = 2 * y3 - s[3];
+            s[4] = 2 * y4 - s[4];
+            y[1] = y1;
+            y[2] = y2;
+            y[3] = y3;
+            y[4] = y4;
         } else {
             const y0 = HEADROOM * saturate(drive * (x - this.k * y[4]) / HEADROOM) / drive;
             const a1 = this.a1;
@@ -245,6 +342,11 @@ class LadderProcessor extends AudioWorkletProcessor {
         const phaseLen = hist.length / 2;
         const down = this.downHistory;
         const y = this.y;
+        const mask = this.activeMask;
+        const m0 = mask & 1;
+        const m1 = mask & 2;
+        const m2 = mask & 4;
+        const m3 = mask & 8;
 
         for (let i = 0; i < n; i++) {
             if (aRate && i > 0) {
@@ -264,16 +366,17 @@ class LadderProcessor extends AudioWorkletProcessor {
                 }
                 this.tick(xs, d);
                 const pos = this.historyPos;
-                down[0][pos] = down[0][pos + FIR_TAPS] = y[4];
-                down[1][pos] = down[1][pos + FIR_TAPS] = y[1] * this.tapScale[0];
-                down[2][pos] = down[2][pos + FIR_TAPS] = y[2] * this.tapScale[1];
-                down[3][pos] = down[3][pos + FIR_TAPS] = y[3] * this.tapScale[2];
+                if (m0) down[0][pos] = down[0][pos + FIR_TAPS] = y[4];
+                if (m1) down[1][pos] = down[1][pos + FIR_TAPS] = y[1] * this.tapScale[0];
+                if (m2) down[2][pos] = down[2][pos + FIR_TAPS] = y[2] * this.tapScale[1];
+                if (m3) down[3][pos] = down[3][pos + FIR_TAPS] = y[3] * this.tapScale[2];
                 this.historyPos = pos === FIR_TAPS - 1 ? 0 : pos + 1;
             }
 
-            for (let o = 0; o < outCount; o++) {
-                outputs[o][0][i] = decimate(down[o], this.historyPos);
-            }
+            if (m0 && outCount > 0) outputs[0][0][i] = decimate(down[0], this.historyPos);
+            if (m1 && outCount > 1) outputs[1][0][i] = decimate(down[1], this.historyPos);
+            if (m2 && outCount > 2) outputs[2][0][i] = decimate(down[2], this.historyPos);
+            if (m3 && outCount > 3) outputs[3][0][i] = decimate(down[3], this.historyPos);
         }
         return true;
     }

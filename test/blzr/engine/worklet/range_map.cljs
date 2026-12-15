@@ -132,6 +132,76 @@
       {:thd-db (harmonic-distortion-db y)
        :level-db (- (db (h/rms y fft-size)) (db (/ amplitude js/Math.SQRT2)))})))
 
+;; SVF
+
+(defn- svf-render [params frames input]
+  (mapv first (h/render (processor "svf-processor")
+                        {:frames frames :inputs [[input]] :params params
+                         :output-channels [1 1 1 1]})))
+
+(defn- svf-ir [params]
+  (let [frames (if (or (< (:frequency params) 200) (pos? (:resonance params 0)))
+                 (* 2 sample-rate)
+                 32768)]
+    (first (svf-render params frames
+                       (h/signal {:kind :impulse :amplitude small-signal} frames)))))
+
+(defn- svf-cutoff [frequency]
+  {:octaves (falls-below (svf-ir {:frequency frequency :resonance 0}) 10)})
+
+(defn- svf-resonance [resonance]
+  (let [fc 1000
+        ir (svf-ir {:frequency fc :resonance resonance})
+        peak (apply max (map #(gain-db ir (* fc (js/Math.pow 2 (/ % 48)))) (range -48 49 2)))
+        passband (gain-db ir (/ fc 8))]
+    {:peak-db (- peak passband)}))
+
+(defn- svf-drive [amplitude]
+  (fn [drive]
+    (let [frames (* 8 fft-size)
+          input (h/signal {:kind :sine :amplitude amplitude :sample-rate sample-rate
+                           :frequency (/ (* fundamental-bin sample-rate) fft-size)}
+                          frames)
+          y (first (svf-render {:frequency 5000 :resonance 0 :drive drive} frames input))]
+      {:thd-db (harmonic-distortion-db y)
+       :level-db (- (db (h/rms y fft-size)) (db (/ amplitude js/Math.SQRT2)))})))
+
+;; Korg35
+
+(defn- korg35-render [mode params frames input]
+  (ffirst (h/render (processor "korg35-processor")
+                    {:frames frames :inputs [[input]] :params params
+                     :options {:mode mode} :output-channels [1]})))
+
+(defn- korg35-ir [mode params]
+  (let [frames (if (or (< (:frequency params) 200) (pos? (:resonance params 0)))
+                 (* 2 sample-rate)
+                 32768)]
+    (korg35-render mode params frames
+                   (h/signal {:kind :impulse :amplitude small-signal} frames))))
+
+(defn- korg35-cutoff [mode]
+  (fn [frequency]
+    {:octaves (falls-below (korg35-ir mode {:frequency frequency :resonance 0}) 10)}))
+
+(defn- korg35-resonance [mode]
+  (fn [resonance]
+    (let [fc 1000
+          ir (korg35-ir mode {:frequency fc :resonance resonance})
+          peak (apply max (map #(gain-db ir (* fc (js/Math.pow 2 (/ % 48)))) (range -48 49 2)))
+          ref-f (if (= mode "lowpass") (/ fc 8) (* fc 8))]
+      {:peak-db (- peak (gain-db ir ref-f))})))
+
+(defn- korg35-drive [mode amplitude]
+  (fn [drive]
+    (let [frames (* 8 fft-size)
+          input (h/signal {:kind :sine :amplitude amplitude :sample-rate sample-rate
+                           :frequency (/ (* fundamental-bin sample-rate) fft-size)}
+                          frames)
+          y (korg35-render mode {:frequency 5000 :resonance 0 :drive drive} frames input)]
+      {:thd-db (harmonic-distortion-db y)
+       :level-db (- (db (h/rms y fft-size)) (db (/ amplitude js/Math.SQRT2)))})))
+
 ;; Envelope follower
 
 (defn- lag-step-render
@@ -275,11 +345,21 @@
    parameter value to a map of metrics."
   [{:node :ladder :param :frequency :label "diode, -10 dB point" :measure (ladder-cutoff "diode")}
    {:node :ladder :param :frequency :label "transistor, -10 dB point" :measure (ladder-cutoff "transistor")}
+   {:node :ladder :param :frequency :label "ota, -10 dB point" :measure (ladder-cutoff "ota")}
    {:node :ladder :param :resonance :label "diode, fc 1 kHz" :scales [:linear] :measure (ladder-resonance "diode")}
    {:node :ladder :param :resonance :label "transistor, fc 1 kHz" :scales [:linear] :measure (ladder-resonance "transistor")}
+   {:node :ladder :param :resonance :label "ota, fc 1 kHz" :scales [:linear] :measure (ladder-resonance "ota")}
    {:node :ladder :param :drive :label "diode, sine -6 dBFS" :measure (ladder-drive "diode" 0.5)}
    {:node :ladder :param :drive :label "transistor, sine -6 dBFS" :measure (ladder-drive "transistor" 0.5)}
+   {:node :ladder :param :drive :label "ota, sine -6 dBFS" :measure (ladder-drive "ota" 0.5)}
    {:node :ladder :param :drive :label "transistor, sine -26 dBFS" :measure (ladder-drive "transistor" 0.05)}
+   {:node :svf :param :frequency :label "lp, -10 dB point" :measure svf-cutoff}
+   {:node :svf :param :resonance :label "lp, fc 1 kHz" :scales [:linear] :measure svf-resonance}
+   {:node :svf :param :drive :label "lp, sine -6 dBFS" :measure (svf-drive 0.5)}
+   {:node :korg35 :param :frequency :label "lowpass, -10 dB point" :measure (korg35-cutoff "lowpass")}
+   {:node :korg35 :param :resonance :label "lowpass, fc 1 kHz" :scales [:linear] :measure (korg35-resonance "lowpass")}
+   {:node :korg35 :param :resonance :label "highpass, fc 1 kHz" :scales [:linear] :measure (korg35-resonance "highpass")}
+   {:node :korg35 :param :drive :label "lowpass, sine -6 dBFS" :measure (korg35-drive "lowpass" 0.5)}
    {:node :env :param :attack :label "10-90 % rise" :measure (env-time :attack)}
    {:node :env :param :release :label "90-10 % fall" :measure (env-time :release)}
    {:node :slew :param :rise :label "10-90 % rise" :measure (slew-time :rise)}
