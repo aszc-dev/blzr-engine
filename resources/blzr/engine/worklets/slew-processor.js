@@ -13,6 +13,8 @@ class Slew extends AudioWorkletProcessor {
     constructor() {
         super();
         this.y = 0;
+        this.lastTau = NaN;
+        this.coef = 0;
     }
 
     process(inputs, outputs, parameters) {
@@ -25,8 +27,11 @@ class Slew extends AudioWorkletProcessor {
             const tau = target > this.y
                 ? rise[rise.length > 1 ? i : 0]
                 : fall[fall.length > 1 ? i : 0];
-            const coef = Math.exp(-1 / (tau * sampleRate));
-            this.y = target + coef * (this.y - target);
+            if (tau !== this.lastTau) {
+                this.lastTau = tau;
+                this.coef = Math.exp(-1 / (tau * sampleRate));
+            }
+            this.y = target + this.coef * (this.y - target);
             out[i] = this.y;
         }
         return true;

@@ -53,6 +53,8 @@ class Vco extends AudioWorkletProcessor {
         super();
         this.phase = 0;
         this.lastSync = 0;
+        this.lastDetune = 0;
+        this.detuneRatio = 1;
         this.pending = new Float64Array(4);
         this.now = new Float64Array(4);
     }
@@ -113,8 +115,13 @@ class Vco extends AudioWorkletProcessor {
         const pending = this.pending, now = this.now;
         const n = outs[0].length;
         for (let i = 0; i < n; i++) {
+            const cents = detune[detune.length > 1 ? i : 0];
+            if (cents !== this.lastDetune) {
+                this.lastDetune = cents;
+                this.detuneRatio = Math.pow(2, cents / 1200);
+            }
             const f = frequency[frequency.length > 1 ? i : 0]
-                * Math.pow(2, detune[detune.length > 1 ? i : 0] / 1200)
+                * this.detuneRatio
                 * (1 + index[index.length > 1 ? i : 0] * (fm ? fm[i] : 0));
             const dt = Math.max(-0.5, Math.min(0.5, f / sampleRate));
             const pw = pws[pws.length > 1 ? i : 0];

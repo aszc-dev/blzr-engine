@@ -43,6 +43,17 @@ function designAntialiasFir() {
 
 const FIR = designAntialiasFir();
 
+// Both histories hold every sample twice, one window length apart, so a window
+// never wraps. The filter is symmetric: samples equally far from its centre
+// share a tap.
+function decimate(history, start) {
+    let sum = 0;
+    for (let i = 0, j = start, k = start + FIR_TAPS - 1; i < FIR_TAPS / 2; i++, j++, k--) {
+        sum += FIR[i] * (history[j] + history[k]);
+    }
+    return sum;
+}
+
 function saturate(x) {
     if (x > 3) return 1;
     if (x < -3) return -1;
@@ -98,10 +109,13 @@ class LadderProcessor extends AudioWorkletProcessor {
     constructor(options) {
         super();
         this.mode = "diode";
+        this.lastFrequency = NaN;
+        this.lastDetune = NaN;
+        this.lastResonance = NaN;
         this.osRate = sampleRate * OVERSAMPLE;
-        this.inHistory = new Float64Array(FIR_TAPS / OVERSAMPLE);
+        this.inHistory = new Float64Array(2 * FIR_TAPS / OVERSAMPLE);
         this.inPos = 0;
-        this.downHistory = [0, 1, 2, 3].map(() => new Float64Array(FIR_TAPS));
+        this.downHistory = [0, 1, 2, 3].map(() => new Float64Array(2 * FIR_TAPS));
         this.historyPos = 0;
         this.y = new Float64Array(5);
         this.s = new Float64Array(5);
@@ -129,6 +143,7 @@ class LadderProcessor extends AudioWorkletProcessor {
     setMode(mode) {
         if (!(mode in FEEDBACK_HIGHPASS_HZ)) return;
         this.mode = mode;
+        this.lastFrequency = NaN;
         this.tapScale = TAP_DC_GAIN[mode].map((g) => 1 / g);
         const fc = FEEDBACK_HIGHPASS_HZ[mode];
         this.hpG = fc > 0 ? Math.tan(Math.PI * fc / this.osRate) : 0;
@@ -138,6 +153,11 @@ class LadderProcessor extends AudioWorkletProcessor {
     }
 
     updateCoefficients(frequency, detune, resonance) {
+        if (frequency === this.lastFrequency && detune === this.lastDetune
+            && resonance === this.lastResonance) return;
+        this.lastFrequency = frequency;
+        this.lastDetune = detune;
+        this.lastResonance = resonance;
         const nyquistGuard = Math.min(20000, 0.45 * sampleRate);
         const cutoff = Math.min(nyquistGuard, Math.max(10, frequency * Math.pow(2, detune / 1200)));
         const raw = Math.min(1, Math.max(0, resonance));
@@ -222,7 +242,7 @@ class LadderProcessor extends AudioWorkletProcessor {
         const aRate = frequency.length > 1 || detune.length > 1 || resonance.length > 1;
         this.updateCoefficients(frequency[0], detune[0], resonance[0]);
         const hist = this.inHistory;
-        const phaseLen = hist.length;
+        const phaseLen = hist.length / 2;
         const down = this.downHistory;
         const y = this.y;
 
@@ -235,32 +255,24 @@ class LadderProcessor extends AudioWorkletProcessor {
             }
             const d = drive[drive.length > 1 ? i : 0];
             this.inPos = this.inPos === phaseLen - 1 ? 0 : this.inPos + 1;
-            hist[this.inPos] = input ? input[i] * OVERSAMPLE : 0;
+            hist[this.inPos] = hist[this.inPos + phaseLen] = input ? input[i] * OVERSAMPLE : 0;
 
             for (let p = 0; p < OVERSAMPLE; p++) {
                 let xs = 0;
-                for (let m = 0, j = this.inPos; m < phaseLen; m++) {
-                    xs += FIR[p + m * OVERSAMPLE] * hist[j];
-                    j = j === 0 ? phaseLen - 1 : j - 1;
+                for (let tap = p, j = this.inPos + phaseLen; tap < FIR_TAPS; tap += OVERSAMPLE, j--) {
+                    xs += FIR[tap] * hist[j];
                 }
                 this.tick(xs, d);
                 const pos = this.historyPos;
-                down[0][pos] = y[4];
-                down[1][pos] = y[1] * this.tapScale[0];
-                down[2][pos] = y[2] * this.tapScale[1];
-                down[3][pos] = y[3] * this.tapScale[2];
+                down[0][pos] = down[0][pos + FIR_TAPS] = y[4];
+                down[1][pos] = down[1][pos + FIR_TAPS] = y[1] * this.tapScale[0];
+                down[2][pos] = down[2][pos + FIR_TAPS] = y[2] * this.tapScale[1];
+                down[3][pos] = down[3][pos + FIR_TAPS] = y[3] * this.tapScale[2];
                 this.historyPos = pos === FIR_TAPS - 1 ? 0 : pos + 1;
             }
 
-            const last = this.historyPos === 0 ? FIR_TAPS - 1 : this.historyPos - 1;
             for (let o = 0; o < outCount; o++) {
-                let s = 0;
-                const h = down[o];
-                for (let t = 0, j = last; t < FIR_TAPS; t++) {
-                    s += FIR[t] * h[j];
-                    j = j === 0 ? FIR_TAPS - 1 : j - 1;
-                }
-                outputs[o][0][i] = s;
+                outputs[o][0][i] = decimate(down[o], this.historyPos);
             }
         }
         return true;
