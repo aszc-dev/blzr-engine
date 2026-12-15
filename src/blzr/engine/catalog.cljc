@@ -43,6 +43,7 @@
          :name "Gain"
          :category :effect
          :capability "Multiplies the input by Level."
+         :visual {:kind :cycle :rows 3}
          :members {:gain {:label "Level" :min 0 :max 10}}}
 
    :flt {:interface "BiquadFilterNode"
@@ -60,6 +61,7 @@
          :name "Delay"
          :category :effect
          :capability "Delays the input by Time, up to Max Time (set at creation, at most 10 s)."
+         :visual {:kind :impulse :rows 3}
          :create-args [5.0]
          :members {:delayTime    {:label "Time (s)" :default 0.3}
                    :maxDelayTime {:label "Max Time" :default 5.0 :min 0.01 :max 10.0}}}
@@ -68,7 +70,7 @@
           :name "Compressor"
           :category :effect
           :capability "Dynamics compressor with threshold, knee, ratio, attack and release; shows gain reduction."
-          :visual {:kind :reduction :rows 1}
+          :visual {:kind :reduction :rows 3}
           :members {:threshold {:label "Thresh"}
                     :knee      {:label "Knee"}
                     :ratio     {:label "Ratio"}
@@ -235,6 +237,7 @@
   {:mul {:name "Multiply"
          :category :routing
          :capability "Multiplies two signals: a × b."
+         :visual {:kind :cycle :rows 3}
          :worklet-name "mul-processor"
          :inputs [:a]
          :outputs [:result]
@@ -244,6 +247,7 @@
    :add {:name "Sum"
          :category :routing
          :capability "Adds two signals: a + b."
+         :visual {:kind :cycle :rows 3}
          :worklet-name "add-processor"
          :inputs [:a]
          :outputs [:result]
@@ -253,6 +257,7 @@
    :env {:name "Envelope Follower"
          :category :routing
          :capability "Envelope follower: rectifies and smooths the input, with attack and release. A disconnected input releases to zero."
+         :visual {:kind :follower :rows 3}
          :worklet-name "env-follow-processor"
          :inputs [:audio-in]
          :outputs [:audio-out]

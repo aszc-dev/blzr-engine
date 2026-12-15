@@ -106,7 +106,7 @@
   (if (and ch (pos? ch))
     (let [palette (or (:channel-colors style) default-channel-colors)
           c       (nth palette (mod ch (count palette)))]
-      {:trace c :glow c})
+      {:trace c :glow (when (:glow style) c)})
     style))
 
 (defn- spectrum-style-for-channel [style ch]
