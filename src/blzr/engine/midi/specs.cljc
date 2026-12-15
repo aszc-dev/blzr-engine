@@ -29,6 +29,8 @@
                       :channel {:type :enum :default "omni" :label "Channel"
                                 :options ["omni" "1" "2" "3" "4" "5" "6" "7" "8"
                                           "9" "10" "11" "12" "13" "14" "15" "16"]}
+                      :low     {:type :number :default 0 :min 0 :max 127 :step 1 :label "Low note"}
+                      :high    {:type :number :default 127 :min 0 :max 127 :step 1 :label "High note"}
                       :glide   {:type :number :default 0 :min 0 :max 500 :step 1 :label "Glide ms"}
                       :legato  {:type :bool :default false :label "Legato"}}}
 
