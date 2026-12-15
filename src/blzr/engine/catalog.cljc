@@ -81,6 +81,7 @@
             :name "Stereo Panner"
             :category :effect
             :capability "Equal-power stereo panner."
+            :visual {:kind :pan-law :rows 3}
             :members {:pan {:label "Pan"}}}
 
    :scope {:interface "AnalyserNode"
@@ -104,6 +105,7 @@
           :name "Distortion"
           :category :effect
           :capability "Waveshaper with preset curves and optional oversampling."
+          :visual {:kind :transfer :rows 3}
           :members {:curve      {:label "Curve" :presets ["soft" "hard" "fuzz" "clean"] :default "soft"}
                     :oversample {:label "Oversamp"}}}
 
@@ -111,6 +113,7 @@
             :name "Reverb"
             :category :effect
             :capability "Convolution reverb with generated impulse responses."
+            :visual {:kind :impulse-response :rows 3}
             :members {:normalize            {:label "Normalize" :default true}
                       :disableNormalization {:hidden? true}
                       :buffer               {:label "IR" :as :ir
@@ -184,6 +187,7 @@
          :name "IIR Filter"
          :category :effect
          :capability "IIR filter defined by feedforward and feedback coefficients, set at creation."
+         :visual {:kind :iir-response :rows 3}
          :members {:feedforward {:label "Feedfwd" :default [1.0]}
                    :feedback    {:label "Feedback" :default [1.0]}}}
 
@@ -271,6 +275,7 @@
    :hold {:name "Sample & Hold"
           :category :routing
           :capability "Samples the input on each rising edge of the trigger and holds it (sample), or follows the input while the trigger is high (track)."
+          :visual {:kind :staircase :rows 3}
           :worklet-name "sample-hold-processor"
           :worklet-options {:numberOfInputs 2
                             :channelCount 1
@@ -286,6 +291,7 @@
    :slew {:name "Slew"
           :category :routing
           :capability "Slew limiter: smooths a signal with separate rise and fall times, without rectifying it. A disconnected input falls to zero."
+          :visual {:kind :follower :rows 3}
           :worklet-name "slew-processor"
           :inputs [:audio-in]
           :outputs [:audio-out]
@@ -299,6 +305,7 @@
    :cmp {:name "Comparator"
          :category :routing
          :capability "Turns a signal into a gate (1 above the threshold, 0 below) and a trigger pulse on each rising edge."
+         :visual {:kind :comparator :rows 3}
          :worklet-name "comparator-processor"
          :worklet-options {:numberOfOutputs 2
                            :outputChannelCount [1 1]}
