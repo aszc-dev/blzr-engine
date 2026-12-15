@@ -39,7 +39,7 @@
     (f processor-base
        (fn [proc-name cls] (reset! registered {:name proc-name :class cls}))
        sample-rate
-       (seeded-math seed))
+       (if (.includes source "Math.random") (seeded-math seed) js/Math))
     @registered))
 
 (defn descriptors
