@@ -14,7 +14,7 @@
 (def cell-size 192)
 (def header-height 24)
 (def row-height 16)
-(def max-face-rows 10)
+(def footer-height 8)
 (def bank-threshold 24)
 (def default-hit-size 16.0)
 
@@ -167,6 +167,8 @@
            :name "3D Panner"
            :category :effect
            :capability "Positions the input in 3D space: equal-power or HRTF panning, distance attenuation and directional cones."
+           :cells 2
+           :visual {:kind :source-map :rows 8}
            :face [:panningModel :distanceModel :refDistance :rolloffFactor]
            :members {:positionX      {:label "Pos X" :min -10 :max 10}
                      :positionY      {:label "Pos Y" :min -10 :max 10}
@@ -458,7 +460,7 @@
   (into {} (keep member->param) members))
 
 (def ^:private passthrough-keys
-  [:visual :face :create-args :worklet-name :worklet-options
+  [:visual :face :cells :create-args :worklet-name :worklet-options
    :processor-options :input-indices :output-indices :cv-outputs :output-labels :handle-inference
    :event-inputs :event-outputs])
 
@@ -540,18 +542,28 @@
           seen    (set (map :name picked))]
       (into picked (remove #(contains? seen (:name %))) members))))
 
+(defn node-height
+  "Height of the node shell in px: one square cell, or as many as `:cells`."
+  [node]
+  (* cell-size (:cells node 1)))
+
+(defn face-rows
+  "How many rows fit on the node face, its display included."
+  [node]
+  (quot (- (node-height node) header-height footer-height) row-height))
+
 (defn- split-face [node]
   (let [settable   (settable-members node)
         params     (filterv #(= :param (:widget %)) settable)
         others     (order-non-params (filterv #(not= :param (:widget %)) settable) (:face node))
         ordered    (into params others)
         visual-r   (get-in node [:visual :rows] 0)
-        limit      (max (count params) (- max-face-rows visual-r))]
+        limit      (max (count params) (- (face-rows node) visual-r))]
     {:rows   (vec (take limit ordered))
      :inside (vec (drop limit ordered))}))
 
 (defn face
-  "Ordered vector of members displayed on the node face (≤ 10 rows): every
+  "Ordered vector of members displayed on the node face: every
    `:param` first (they own left-edge handles), then remaining settable members
    in IDL order (or the override's `:face` order) while rows remain."
   [node]
@@ -686,12 +698,12 @@
 
 (defn geometry
   "Pure handle coordinates `[{:side :id :type :x :y :hit-size ...}]` for `node`
-   (straddling the 192×192 shell edge)."
+   (straddling the shell edge)."
   ([node] (geometry node nil))
   ([node data]
    (let [{:keys [top bottom left event-left right]} (handles node data)
          top-hs    (horizontal-rail :top :target 0 top :in-bank)
-         bottom-hs (horizontal-rail :bottom :source cell-size bottom :out-bank)
+         bottom-hs (horizontal-rail :bottom :source (node-height node) bottom :out-bank)
          left-hs   (mapv (fn [[row m]]
                            {:side :left
                             :id (or (:as m) (:name m))

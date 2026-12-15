@@ -67,14 +67,13 @@
       (is (<= (count label) 9))
       (is (nil? (re-find #"[a-z][A-Z]" (clojure.string/replace label "dB" "")))))))
 
-(deftest every-face-fits-within-ten-rows-with-params-first
+(deftest every-face-fits-its-node-with-params-first
   (doseq [[k n] catalog/nodes]
     (testing (name k)
       (let [rows (catalog/face n)
             visual-r (get-in n [:visual :rows] 0)
             param-flags (map #(= :param (:widget %)) rows)]
-        (is (<= (count rows) catalog/max-face-rows))
-        (is (<= (+ (count rows) visual-r) catalog/max-face-rows))
+        (is (<= (+ (count rows) visual-r) (catalog/face-rows n)))
         (is (= param-flags (concat (filter true? param-flags) (filter false? param-flags)))
             "all :param rows must precede non-param rows")))))
 
@@ -140,16 +139,20 @@
         (is (= (:outputs n) (:outputs derived)))
         (is (= (set (keys (:params n))) (set (keys (:params derived)))))))))
 
-(deftest pan3d-face-holds-six-params-and-four-settings-with-four-inside
-  (let [pan3d  (catalog/node :pan3d)
-        rows   (catalog/face pan3d)
-        hidden (catalog/inside pan3d)]
-    (is (= 10 (count rows)))
+(deftest every-setting-is-on-the-face
+  (doseq [[k n] catalog/nodes]
+    (is (empty? (catalog/inside n)) (name k))))
+
+(deftest a-node-of-two-cells-is-twice-as-tall
+  (let [pan3d (catalog/node :pan3d)
+        rows  (catalog/face pan3d)]
+    (is (= 10 (catalog/face-rows (catalog/node :amp))))
+    (is (= 22 (catalog/face-rows pan3d)))
+    (is (= [384.0] (map :y (filter #(= :bottom (:side %)) (catalog/geometry pan3d)))))
     (is (= 6 (count (filter #(= :param (:widget %)) rows))))
-    (is (= [:panningModel :distanceModel :refDistance :rolloffFactor]
-           (mapv :name (drop 6 rows))))
-    (is (= [:maxDistance :coneInnerAngle :coneOuterAngle :coneOuterGain]
-           (mapv :name hidden)))))
+    (is (= [:panningModel :distanceModel :refDistance :rolloffFactor
+            :maxDistance :coneInnerAngle :coneOuterAngle :coneOuterGain]
+           (mapv :name (drop 6 rows))))))
 
 #?(:clj
    (deftest face-overflow-and-custom-order-on-panner-and-validation
