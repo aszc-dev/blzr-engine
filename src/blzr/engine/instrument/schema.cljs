@@ -70,6 +70,7 @@
    [:voicing/strategy {:optional true} [:enum :worklet :graph-clone]]
    [:voicing/steal    {:optional true} [:enum :round-robin :oldest :lowest :highest]]
    [:voicing/glide    {:optional true} :double]
+   [:voicing/legato?  {:optional true} :boolean]
    [:voicing/per-voice {:optional true} [:set :keyword]]])
 
 ;; ---- IO --------------------------------------------------------------------

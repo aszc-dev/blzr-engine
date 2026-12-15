@@ -1,44 +1,7 @@
 (ns blzr.engine.voice
   (:require [blzr.engine.reconcile :as reconcile]
-            [blzr.engine.runtime :as rt]))
-
-;; A voice slot is identified by an opaque id (blzr uses node ids today).
-;; State: {voice-id -> {:note int :active? bool :ts number}}
-
-(defn- free-slot [state voice-ids]
-  (first (remove #(get-in state [% :active?]) voice-ids)))
-
-(defn- steal-policy [strategy state voice-ids]
-  (let [active (filter #(get-in state [% :active?]) voice-ids)]
-    (case strategy
-      :oldest      (first (sort-by #(get-in state [% :ts] 0) voice-ids))
-      :round-robin (first (sort-by #(get-in state [% :ts] 0) voice-ids))
-      :lowest      (if (seq active)
-                     (apply min-key #(get-in state [% :note] 999) active)
-                     (first voice-ids))
-      :highest     (if (seq active)
-                     (apply max-key #(get-in state [% :note] -1) active)
-                     (first voice-ids))
-      (first voice-ids))))
-
-(defn allocate
-  "Pure. Given voicing config, current state, ordered voice-ids, and an
-   incoming note+ts, return [chosen-voice-id new-state]. Retriggers the
-   same-note voice if already sounding (avoids double-trigger); otherwise
-   takes a free slot; otherwise steals per policy. Mono mode ignores
-   voice-ids beyond the first."
-  [{:voicing/keys [mode steal] :or {steal :oldest}} state voice-ids note ts]
-  (let [voice-ids (if (= mode :mono) (take 1 voice-ids) voice-ids)
-        existing (first (filter #(and (get-in state [% :active?])
-                                      (= note (get-in state [% :note]))) voice-ids))
-        chosen (or existing (free-slot state voice-ids) (steal-policy steal state voice-ids))]
-    [chosen (assoc state chosen {:note note :active? true :ts ts})]))
-
-(defn release
-  "Pure. Marks all voices playing `note` inactive. Returns [released-ids new-state]."
-  [state note]
-  (let [ids (for [[id v] state :when (and (:active? v) (= note (:note v)))] id)]
-    [ids (reduce (fn [s id] (assoc-in s [id :active?] false)) state ids)]))
+            [blzr.engine.runtime :as rt]
+            [blzr.engine.voice.allocation :as allocation]))
 
 ;; ---- mount-voices: the poly seam --------------------------------------
 
@@ -53,6 +16,9 @@
 
 (defn- midi->freq [note]
   (* 440.0 (js/Math.pow 2.0 (/ (- (double note) 69.0) 12.0))))
+
+(defn- set-pitch! [rt id note at]
+  (rt/set-param! rt {:id id :param :offset :value (midi->freq note) :at at}))
 
 (defn- template-nodes [graph]
   (let [nodes (:nodes graph)]
@@ -97,37 +63,35 @@
                      ([note velocity ts] (note-on! note velocity ts nil))
                      ([note velocity ts at]
                       (let [ids (voice-ids-for @midi-ref @voice-count)
-                            [chosen next-st] (allocate voicing @voice-state ids note ts)]
+                            [chosen next-st tied?] (allocation/allocate voicing @voice-state ids note ts)]
                         (reset! voice-state next-st)
                         (when (and rt chosen @midi-ref)
-                          (let [freq (midi->freq note)
-                                vel  (/ (double (or velocity 127)) 127.0)]
-                            (rt/set-param! rt (cond-> {:id chosen :param :offset :value freq}
-                                                (some? at) (assoc :at at)))
-                            (rt/set-aux-param! rt (cond-> {:id chosen :aux-key :gate :value 1.0}
-                                                    (some? at) (assoc :at at)))
-                            (rt/set-aux-param! rt (cond-> {:id chosen :aux-key :velocity :value vel}
-                                                    (some? at) (assoc :at at)))
-                            (rt/emit-event! rt (cond-> {:source-id chosen
-                                                        :source-handle :gate
-                                                        :kind :gate-on
-                                                        :velocity vel}
-                                                 (some? at) (assoc :at at)))))
+                          (let [vel (/ (double (or velocity 127)) 127.0)]
+                            (set-pitch! rt chosen note at)
+                            (rt/set-aux-param! rt {:id chosen :aux-key :velocity :value vel :at at})
+                            (when-not tied?
+                              (rt/set-aux-param! rt {:id chosen :aux-key :gate :value 1.0 :at at})
+                              (rt/emit-event! rt {:source-id chosen
+                                                  :source-handle :gate
+                                                  :kind :gate-on
+                                                  :velocity vel
+                                                  :at at}))))
                         chosen)))
        :note-off!  (fn note-off!
                      ([note] (note-off! note nil))
                      ([note at]
-                      (let [[released next-st] (release @voice-state note)]
+                      (let [[released next-st resumed] (allocation/release @voice-state note)]
                         (reset! voice-state next-st)
                         (when (and rt @midi-ref)
-                          (doseq [cid released]
-                            (rt/set-aux-param! rt (cond-> {:id cid :aux-key :gate :value 0.0}
-                                                    (some? at) (assoc :at at)))
-                            (rt/emit-event! rt (cond-> {:source-id cid
-                                                        :source-handle :gate
-                                                        :kind :gate-off}
-                                                 (some? at) (assoc :at at)))))
-                        (vec released))))
+                          (doseq [id resumed]
+                            (set-pitch! rt id (get-in next-st [id :note]) at))
+                          (doseq [id released]
+                            (rt/set-aux-param! rt {:id id :aux-key :gate :value 0.0 :at at})
+                            (rt/emit-event! rt {:source-id id
+                                                :source-handle :gate
+                                                :kind :gate-off
+                                                :at at})))
+                        released)))
        :reconcile! (fn reconcile!
                      ([next-graph] (reconcile! next-graph @voice-count))
                      ([next-graph next-n]
