@@ -3,7 +3,8 @@
    with human overrides and custom (worklet, MIDI) node definitions, plus pure
    derivations for the node shell face, handles, rail geometry and legacy specs."
   #?(:cljs (:require-macros [blzr.engine.catalog :refer [compiled-catalog]]))
-  (:require [blzr.engine.events :as events]
+  (:require [blzr.engine.dsp.metal :as metal]
+            [blzr.engine.events :as events]
             [blzr.engine.midi.specs :as midi]
             #?(:clj [clojure.edn :as edn])
             #?(:clj [clojure.java.io :as io])
@@ -122,11 +123,12 @@
    :sampler {:interface "AudioBufferSourceNode"
              :name "Sampler"
              :category :source
-             :capability "Plays a loaded audio file, with speed, detune, loop and trigger."
+             :capability "Plays a loaded audio file or a built-in hi-hat or cymbal, with speed, detune, loop and trigger."
              :native-type nil
              :event-inputs {:trig :trigger}
              :visual {:kind :waveform :rows 3}
-             :members {:playbackRate {:label "Speed" :min 0.01 :max 10 :step 0.01}
+             :members {:buffer       {:label "Buffer" :presets metal/names}
+                       :playbackRate {:label "Speed" :min 0.01 :max 10 :step 0.01}
                        :detune       {:label "Detune" :min -4800 :max 4800 :step 1}
                        :loop         {:label "Loop"}
                        :loopStart    {:hidden? true}

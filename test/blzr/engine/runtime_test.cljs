@@ -257,6 +257,37 @@
                  (done)))
              (fn [e] (is false (str e)) (done))))))
 
+(deftest scheduled-hits-play-the-sampler-at-their-times
+  (async done
+    (let [rate    44100
+          offline (js/OfflineAudioContext. 1 rate rate)
+          r       (rt/create-runtime offline)
+          click   (.createBuffer offline 1 64 rate)
+          hits    [0.1 0.25 0.7]]
+      (.fill (.getChannelData click 0) 1)
+      (rt/mount! r {:nodes {"rate" {:type "const" :data {:offset 0}}
+                            "s"    {:type "sampler" :data {:buffer click}}
+                            "out"  {:type "out" :data {}}}
+                    :edges [{:source "rate" :sourceHandle "audio-out" :target "s" :targetHandle "playbackRate"}
+                            {:source "s" :sourceHandle "audio-out" :target "out" :targetHandle "audio-in"}]})
+      (doseq [at hits] (rt/play-sample! r {:id "s" :at at}))
+      (.then (.startRendering offline)
+             (fn [rendered]
+               (let [ch     (.getChannelData rendered 0)
+                     onsets (filterv #(and (> (aget ch %) 0.5) (< (aget ch (dec %)) 0.5)) (range 1 rate))]
+                 (is (= (count hits) (count onsets)))
+                 (is (every? #(<= (js/Math.abs %) 1) (map #(- %1 (* rate %2)) onsets hits)))
+                 (done)))
+             (fn [e] (is false (str e)) (done))))))
+
+(deftest samplers-share-a-built-in-waveform
+  (let [r (rt/create-runtime (js/OfflineAudioContext. 1 128 44100))]
+    (doseq [id ["a" "b"]]
+      (rt/create-node! r {:id id :type :sampler :data {:buffer "closed-hat"}}))
+    (let [buffer (.-buffer (rt/get-node r "a"))]
+      (is (> (.-duration buffer) 0.1))
+      (is (identical? buffer (.-buffer (rt/get-node r "b")))))))
+
 (deftest cached-buffer-survives-destroy-and-recreate-as-on-undo
   (let [offline (js/OfflineAudioContext. 1 128 44100)
         r       (rt/create-runtime offline)

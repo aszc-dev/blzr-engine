@@ -1,7 +1,8 @@
 (ns blzr.engine.webaudio
   "Generic Web Audio node construction, writing, type-keyed value resolvers and
    spec quirks driven by `blzr.engine.catalog`."
-  (:require [blzr.engine.dsp.periodic-wave :as periodic-wave]
+  (:require [blzr.engine.dsp.metal :as metal]
+            [blzr.engine.dsp.periodic-wave :as periodic-wave]
             [clojure.string :as str]
             [goog.object :as gobj]))
 
@@ -78,11 +79,21 @@
       (throw (ex-info "WaveShaper curve length must be >= 2" {:length (.-length arr)})))
     arr))
 
+(def ^:private metal-buffer
+  "AudioBuffers do not belong to a context, so one copy serves every Sampler."
+  (memoize
+   (fn [shape-name]
+     (let [{:keys [samples sample-rate]} (metal/waveform shape-name)
+           buffer (js/AudioBuffer. #js {:length (alength samples) :sampleRate sample-rate})]
+       (.copyToChannel buffer (js/Float32Array. samples) 0)
+       buffer))))
+
 (defn- resolve-audio-buffer [v ctx]
   (cond
-    (instance? js/AudioBuffer v) v
-    (string? v)                  (generate-impulse-response ctx v)
-    :else                        v))
+    (instance? js/AudioBuffer v)  v
+    (some #{v} metal/names)       (metal-buffer v)
+    (string? v)                   (generate-impulse-response ctx v)
+    :else                         v))
 
 (defn make-partials-wave
   "Create a PeriodicWave from sine partial amplitudes: element k is the

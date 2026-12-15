@@ -56,14 +56,14 @@
                   :let [vals (sample-values ctx cat-node m)]
                   :when (seq vals)]
             (doseq [v vals]
-              (wa/write! ctx node cat-node name v)
-              (let [got (wa/read-member node cat-node name)]
-                (case widget
-                  :param  (is (close-f32? v got) (str k " " name " wrote " v " got " got))
-                  :number (is (close-f32? v got) (str k " " name " wrote " v " got " got))
-                  :bool   (is (= v got) (str k " " name))
-                  :enum   (is (= v got) (str k " " name))
-                  :object (is (some? got) (str k " " name)))))))))))
+              (when-not (= ::wa/rebuild (wa/write! ctx node cat-node name v))
+                (let [got (wa/read-member node cat-node name)]
+                  (case widget
+                    :param  (is (close-f32? v got) (str k " " name " wrote " v " got " got))
+                    :number (is (close-f32? v got) (str k " " name " wrote " v " got " got))
+                    :bool   (is (= v got) (str k " " name))
+                    :enum   (is (= v got) (str k " " name))
+                    :object (is (some? got) (str k " " name))))))))))))
 
 (deftest destination-is-singleton
   (let [ctx (js/OfflineAudioContext. 2 128 48000)

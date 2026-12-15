@@ -161,9 +161,10 @@
     mono))
 
 (defn create-node!
-  "Creates the Web Audio node for {:keys [id type data]} from its spec."
-  [{:keys [ctx nodes aux-nodes node-types node-data buffers node-specs] :as rt} {:keys [id type data defer-stream?]}]
-  (binding [webaudio/*start-at* (batch-start rt)]
+  "Creates the Web Audio node for {:keys [id type data]} from its spec. A
+   source starts at `start-at`, by default the open batch's start time."
+  [{:keys [ctx nodes aux-nodes node-types node-data buffers node-specs] :as rt} {:keys [id type data defer-stream? start-at]}]
+  (binding [webaudio/*start-at* (or start-at (batch-start rt))]
     (let [spec (get node-specs type)
           cached-buf (when (and buffers (#{:sampler :granular} type) (not (:buffer data)))
                        (.get buffers id))
@@ -455,13 +456,6 @@
                           (log/error :audio {:msg "Sample decode failed" :err err}))))))
     (.readAsArrayBuffer reader file)))
 
-(defn play-sample!
-  [{:keys [node-data] :as rt} {:keys [id]}]
-  (when-let [data (.get node-data id)]
-    (when (:buffer data)
-      (rebuild-node! rt id data)
-      (log/info :audio {:msg "Sample retriggered" :id id}))))
-
 (defn load-granular-sample!
   [{:keys [ctx nodes node-data buffers]} {:keys [id file]}]
   (when-let [node (.get nodes id)]
@@ -721,36 +715,16 @@
     (.forEach m (fn [v k] (vswap! acc assoc! k v)))
     (persistent! @acc)))
 
-(defn emit-event!
-  [{:keys [edges node-specs node-types node-data] :as rt} event]
-  (let [actions (events/route-event @edges
-                                    node-specs
-                                    (js-map->clj node-types)
-                                    (js-map->clj node-data)
-                                    event)]
-    (doseq [{:keys [action id param env at velocity]} actions]
-      (case action
-        :play-sample
-        (play-sample! rt {:id id})
-
-        :trigger-param
-        (trigger-param! rt (cond-> {:id id :param param :program (automation/adsr-program env (or velocity 1))}
-                             (some? at) (assoc :at at)))
-
-        :release-param
-        (release-param! rt (cond-> {:id id :param param :program (automation/adsr-program env)}
-                             (some? at) (assoc :at at)))
-
-        nil))
-    actions))
+(defn- incident-edges [{:keys [edges]} id]
+  (filterv #(or (= id (:source-id %)) (= id (:target-id %))) @edges))
 
 (defn rebuild-node!
   "Rebuilds node `id` in place with `new-data`, reconnecting every incident edge.
    Falls back to `fallback-data` if constructing the replacement throws."
   ([rt id new-data] (rebuild-node! rt id new-data nil))
-  ([{:keys [node-types edges] :as rt} id new-data fallback-data]
+  ([{:keys [node-types] :as rt} id new-data fallback-data]
    (when-let [node-type (.get node-types id)]
-     (let [incident (filterv #(or (= id (:source-id %)) (= id (:target-id %))) @edges)]
+     (let [incident (incident-edges rt id)]
        (doseq [e incident :when (= id (:target-id e))]
          (disconnect! rt e))
        (destroy-node! rt id)
@@ -762,6 +736,70 @@
              (create-node! rt {:id id :type node-type :data fallback-data}))))
        (doseq [e incident]
          (connect! rt e))))))
+
+(defn- disconnect-param-inputs! [rt node edges]
+  (doseq [{:keys [source-id source-handle target-handle]} edges
+          :let [param (get-audio-param node (name target-handle))
+                src   (resolve-source-node rt source-id source-handle target-handle)]
+          :when (and param src)]
+    (try (.disconnect src param)
+         (catch js/Error _))))
+
+(def ^:private finished-sources
+  "A source that has played to its end fires no further event when stopped."
+  (js/WeakSet.))
+
+(defn- hand-over-sample!
+  "Starts a fresh source at `at` and stops the sounding one there. Both stay
+   connected until then, so hits can be scheduled ahead."
+  [{:keys [nodes node-types timelines] :as rt} id data at]
+  (let [sounding (.get nodes id)
+        incident (incident-edges rt id)
+        retire!  (fn []
+                   (.disconnect sounding)
+                   (disconnect-param-inputs! rt sounding (filter #(= id (:target-id %)) incident)))]
+    (delete-node-timelines! timelines id)
+    (create-node! rt {:id id :type (.get node-types id) :data data :start-at at})
+    (doseq [e incident] (connect! rt e))
+    (let [fresh (.get nodes id)]
+      (set! (.-onended fresh) #(.add finished-sources fresh)))
+    (if (.has finished-sources sounding)
+      (retire!)
+      (do (set! (.-onended sounding) retire!)
+          (.stop sounding at)))))
+
+(defn play-sample!
+  "Plays the sample of `id` from its start, now or at context time `at`."
+  [{:keys [node-data] :as rt} {:keys [id at]}]
+  (when-let [data (.get node-data id)]
+    (when (:buffer data)
+      (if (some? at)
+        (hand-over-sample! rt id data at)
+        (rebuild-node! rt id data))
+      (log/info :audio {:msg "Sample retriggered" :id id}))))
+
+(defn emit-event!
+  [{:keys [edges node-specs node-types node-data] :as rt} event]
+  (let [actions (events/route-event @edges
+                                    node-specs
+                                    (js-map->clj node-types)
+                                    (js-map->clj node-data)
+                                    event)]
+    (doseq [{:keys [action id param env at velocity]} actions]
+      (case action
+        :play-sample
+        (play-sample! rt {:id id :at at})
+
+        :trigger-param
+        (trigger-param! rt (cond-> {:id id :param param :program (automation/adsr-program env (or velocity 1))}
+                             (some? at) (assoc :at at)))
+
+        :release-param
+        (release-param! rt (cond-> {:id id :param param :program (automation/adsr-program env)}
+                             (some? at) (assoc :at at)))
+
+        nil))
+    actions))
 
 ;; ---- whole-graph ops -------------------------------------------------
 
