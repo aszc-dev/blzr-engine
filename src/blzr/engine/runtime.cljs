@@ -728,13 +728,13 @@
                                     (js-map->clj node-types)
                                     (js-map->clj node-data)
                                     event)]
-    (doseq [{:keys [action id param env at]} actions]
+    (doseq [{:keys [action id param env at velocity]} actions]
       (case action
         :play-sample
         (play-sample! rt {:id id})
 
         :trigger-param
-        (trigger-param! rt (cond-> {:id id :param param :program (automation/adsr-program env)}
+        (trigger-param! rt (cond-> {:id id :param param :program (automation/adsr-program env (or velocity 1))}
                              (some? at) (assoc :at at)))
 
         :release-param

@@ -295,14 +295,18 @@
    :off [[:setTargetAtTime floor 0 (/ release 3)]]})
 
 (defn adsr-program
-  "Builds `{:on [...] :off [...]}` IDL calls from an ADSR map with `:sustain` in [0, 1]."
-  [{:keys [attack decay sustain release floor peak]
-    :or   {attack 0.01 decay 0.15 sustain 0.6 release 0.3 floor 0.0 peak 1.0}}]
-  (let [a   (max 0.001 (double attack))
-        d   (max 0.001 (double decay))
-        r   (max 0.001 (double release))
-        s   (-> (double sustain) (max 0.0) (min 1.0))
-        lo  (double floor)
-        hi  (double peak)
-        sus (+ lo (* s (- hi lo)))]
-    (adsr {:attack a :decay d :sustain sus :release r :peak hi :floor lo})))
+  "Builds `{:on [...] :off [...]}` IDL calls from an ADSR map with `:sustain` in
+   [0, 1]. With `:velocity?` in the map, `velocity` in [0, 1] sets how far from
+   `:floor` towards `:peak` the envelope reaches."
+  ([env] (adsr-program env 1))
+  ([{:keys [attack decay sustain release floor peak velocity?]
+     :or   {attack 0.01 decay 0.15 sustain 0.6 release 0.3 floor 0.0 peak 1.0}}
+    velocity]
+   (let [a   (max 0.001 (double attack))
+         d   (max 0.001 (double decay))
+         r   (max 0.001 (double release))
+         s   (-> (double sustain) (max 0.0) (min 1.0))
+         lo  (double floor)
+         hi  (+ lo (* (if velocity? velocity 1) (- (double peak) lo)))
+         sus (+ lo (* s (- hi lo)))]
+     (adsr {:attack a :decay d :sustain sus :release r :peak hi :floor lo}))))

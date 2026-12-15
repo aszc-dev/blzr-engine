@@ -87,6 +87,17 @@
     (let [r (tc/quick-check 200 p)]
       (is (:pass? r) (str nm ": " (pr-str (get-in r [:shrunk :smallest])))))))
 
+(deftest velocity-sets-how-far-a-sensitive-envelope-reaches
+  (let [env  {:attack 0.01 :decay 0.01 :sustain 1 :release 1 :floor 0.4 :peak 1}
+        held (fn [env velocity]
+               (-> (a/timeline 0)
+                   (a/write 0 (:on (a/adsr-program env velocity)))
+                   :timeline
+                   (a/value-at 0.5)))]
+    (is (< (abs (- 0.7 (held (assoc env :velocity? true) 0.5))) 1e-6))
+    (is (< (abs (- 0.4 (held (assoc env :velocity? true) 0))) 1e-6))
+    (is (< (abs (- 1 (held env 0.5))) 1e-6) "other envelopes ignore velocity")))
+
 (deftest an-adsr-renders-its-segments
   (let [{:keys [on off]} (a/adsr {:attack 0.01 :decay 0.2 :sustain 0.6 :release 0.3})
         tl (:timeline (a/write (a/timeline 0) 1 (a/shift 1 on)))
