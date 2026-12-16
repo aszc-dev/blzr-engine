@@ -8,6 +8,7 @@
    [blzr.engine.events :as events]
    [blzr.engine.granular :as granular]
    [blzr.engine.webaudio :as webaudio]
+   [clojure.string :as str]
    [lambdaisland.glogi :as log]
    [goog.object :as gobj]))
 
@@ -162,6 +163,47 @@
               (aset mono i (+ (aget mono i) (* scale (aget src i)))))))))
     mono))
 
+(defn- buffer-key
+  "Voices of one node share its sample, so a voice added later finds it."
+  [id]
+  (str/replace id #"#\d+$" ""))
+
+(defn- attach-input!
+  "Connects the input device `data` names to the gain node standing in for `id`,
+   unless that node is gone by the time the device opens."
+  [{:keys [ctx nodes aux-nodes]} id data]
+  (let [gain (.get nodes id)]
+    (.set aux-nodes id {:opening? true})
+    (-> (webaudio/resolve-media-stream (:mediaStream data))
+        (.then (fn [stream]
+                 (js/setTimeout
+                  (fn []
+                    (if (= gain (.get nodes id))
+                      (try
+                        (let [source (js/MediaStreamAudioSourceNode. ctx #js {:mediaStream stream})]
+                          (.connect source gain)
+                          (.set aux-nodes id {:stream stream :source source})
+                          (when (#{"suspended" "interrupted"} (.-state ctx))
+                            (some-> (.resume ctx) (.catch (fn [_]))))
+                          (log/info :audio {:msg "Audio input active" :id id :device (:mediaStream data)}))
+                        (catch js/Error err
+                          (doseq [track (.getTracks stream)] (.stop track))
+                          (log/error :audio {:msg "Audio input attach failed" :id id :err err})))
+                      (doseq [track (.getTracks stream)]
+                        (.stop track))))
+                  0)))
+        (.catch (fn [err]
+                  (when (= gain (.get nodes id))
+                    (.delete aux-nodes id))
+                  (log/error :audio {:msg "Audio input access denied" :err err}))))
+    (log/info :audio {:msg "Created Audio Input Node (waiting for permission)" :id id})))
+
+(defn- attach-deferred-inputs! [{:keys [aux-nodes node-types node-data] :as rt}]
+  (.forEach node-types
+            (fn [type id]
+              (when (and (= :in type) (not (.has aux-nodes id)))
+                (attach-input! rt id (.get node-data id))))))
+
 (defn create-node!
   "Creates the Web Audio node for {:keys [id type data]} from its spec. A
    source starts at `start-at`, by default the open batch's start time."
@@ -169,7 +211,7 @@
   (binding [webaudio/*start-at* (or start-at (batch-start rt))]
     (let [spec (get node-specs type)
           cached-buf (when (and buffers (#{:sampler :granular} type) (not (:buffer data)))
-                       (.get buffers id))
+                       (.get buffers (buffer-key id)))
           data (cond-> (or data {})
                  cached-buf (assoc :buffer cached-buf))]
       (.set node-types id type)
@@ -193,8 +235,8 @@
                          "1/16"  4.0
                          "1/16T" 6.0
                          1.0)
-              init-val (if (= type :clock)
-                         (* (/ (double (or (:bpm data) 120)) 60.0) div-mult)
+              init-val (case type
+                         :clock   (* (/ (double (or (:bpm data) 120)) 60.0) div-mult)
                          0)
               make-cs  (fn [v]
                          (let [cs (.createConstantSource ctx)]
@@ -213,28 +255,7 @@
           (.set nodes id gain)
           (if defer-stream?
             (log/info :audio {:msg "Created Audio Input Node (deferred until user gesture)" :id id})
-            (do
-              (-> (webaudio/resolve-media-stream (:mediaStream data))
-                  (.then (fn [stream]
-                           (js/setTimeout
-                            (fn []
-                              (if (= gain (.get nodes id))
-                                (try
-                                  (let [source (js/MediaStreamAudioSourceNode. ctx #js {:mediaStream stream})]
-                                    (.connect source gain)
-                                    (.set aux-nodes id {:stream stream :source source})
-                                    (when (#{"suspended" "interrupted"} (.-state ctx))
-                                      (some-> (.resume ctx) (.catch (fn [_]))))
-                                    (log/info :audio {:msg "Audio input active" :id id :device (:mediaStream data)}))
-                                  (catch js/Error err
-                                    (doseq [track (.getTracks stream)] (.stop track))
-                                    (log/error :audio {:msg "Audio input attach failed" :id id :err err})))
-                                (doseq [track (.getTracks stream)]
-                                  (.stop track))))
-                            0)))
-                  (.catch (fn [err]
-                            (log/error :audio {:msg "Audio input access denied" :err err}))))
-              (log/info :audio {:msg "Created Audio Input Node (waiting for permission)" :id id}))))
+            (attach-input! rt id data)))
 
         (= type :media)
         (let [gain (.createGain ctx)]
@@ -400,7 +421,7 @@
             new-data (assoc old-data param value)
             param-name (name param)]
         (when (and buffers (= param :buffer) (some? value))
-          (.set buffers id value))
+          (.set buffers (buffer-key id) value))
         (.set node-data id new-data)
         (cond
           (processor-option? param)
@@ -450,7 +471,7 @@
           (fn [e]
             (-> (.decodeAudioData ctx (.. e -target -result))
                 (.then (fn [buffer]
-                         (when buffers (.set buffers id buffer))
+                         (when buffers (.set buffers (buffer-key id) buffer))
                          (let [data (assoc (or (.get node-data id) {}) :buffer buffer)]
                            (rebuild-node! rt id data)
                            (log/info :audio {:msg "Sample loaded and playing" :id id}))))
@@ -468,7 +489,7 @@
                   (.then (fn [buffer]
                            (let [mono (audio-buffer->mono buffer)
                                  frames (.-length buffer)]
-                             (when buffers (.set buffers id buffer))
+                             (when buffers (.set buffers (buffer-key id) buffer))
                              (.set node-data id (assoc (or (.get node-data id) {}) :buffer buffer))
                              (granular/load-sample! node mono frames)
                              (log/info :audio {:msg "Granular sample loaded" :id id :frames frames}))))
@@ -843,15 +864,12 @@
         (stop-and-disconnect! v)))))
 
 (defn reset-graph!
-  "Disconnects every live node and clears bookkeeping, leaving the context
-   running. Used by the OSC patch-apply protocol between full teardown and
-   :audio/restore-graph rebuild."
+  "Stops and disconnects every live node and clears bookkeeping, leaving the
+   context, the master bus and loaded samples in place for the next graph."
   [{:keys [nodes aux-nodes node-types node-data edges timelines] :as rt}]
   (.forEach nodes (fn [node _id]
                     (when-not (master-bus-node? rt node)
-                      (try
-                        (when (exists? (.-disconnect node)) (.disconnect node))
-                        (catch js/Error _)))))
+                      (stop-and-disconnect! node))))
   (.forEach aux-nodes (fn [aux _id] (teardown-aux! aux)))
   (.clear nodes)
   (.clear aux-nodes)
@@ -863,7 +881,7 @@
 (defn stop-all!
   "Stops and disconnects every live node, clears bookkeeping. Used for full
    teardown (test isolation / context close) — unlike reset-graph!, this also
-   stops sources so nothing keeps playing after the context closes."
+   drops the master bus and loaded samples."
   [{:keys [nodes aux-nodes node-types node-data buffers edges timelines master-bus-state]}]
   (.forEach nodes (fn [node _id]
                     (try
@@ -902,7 +920,10 @@
 
 ;; ---- context lifecycle -----------------------------------------------
 
-(defn resume! [{:keys [ctx]}]
+(defn resume!
+  "Runs the context and opens the audio inputs that were created deferred."
+  [{:keys [ctx] :as rt}]
+  (attach-deferred-inputs! rt)
   (when (and ctx (#{"suspended" "interrupted"} (.-state ctx)))
     (some-> (.resume ctx) (.catch (fn [_])))))
 

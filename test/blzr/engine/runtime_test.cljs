@@ -323,3 +323,24 @@
                  (is (< (js/Math.abs (- peak 0.5)) 0.02))
                  (done)))
              (fn [e] (is false (str e)) (done))))))
+
+(deftest a-voice-added-later-finds-the-sample-of-its-node
+  (let [ctx (js/OfflineAudioContext. 1 128 44100)
+        r   (rt/create-runtime ctx)
+        buf (.createBuffer ctx 1 64 44100)]
+    (rt/create-node! r {:id "s#0" :type :sampler :data {}})
+    (rt/set-param! r {:id "s#0" :param :buffer :value buf})
+    (rt/reset-graph! r)
+    (doseq [id ["s" "s#0" "s#3"]]
+      (rt/create-node! r {:id id :type :sampler :data {}})
+      (is (identical? buf (.-buffer (rt/get-node r id))) id))))
+
+(deftest reset-graph-stops-its-sources
+  (let [r       (rt/create-runtime (js/OfflineAudioContext. 1 128 44100))
+        stopped (atom 0)]
+    (rt/create-node! r {:id "o" :type :osc :data {}})
+    (let [osc (rt/get-node r "o")]
+      (set! (.-stop osc) #(swap! stopped inc)))
+    (rt/reset-graph! r)
+    (is (= 1 @stopped))
+    (is (not (rt/has-node? r "o")))))
