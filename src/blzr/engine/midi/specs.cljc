@@ -46,4 +46,8 @@
                       :channel {:type :enum :default "omni" :label "Channel"
                                 :options ["omni" "1" "2" "3" "4" "5" "6" "7" "8"
                                           "9" "10" "11" "12" "13" "14" "15" "16"]}
-                      :cc      {:type :number :default 1 :min 0 :max 127 :step 1 :label "CC#"}}}})
+                      :cc      {:type :number :default 1 :min 0 :max 127 :step 1 :label "CC#"}
+                      :min     {:type :number :default 0 :min :-nyquist :max :nyquist :scale :log :label "Min"}
+                      :max     {:type :number :default 1 :min :-nyquist :max :nyquist :scale :log :label "Max"}
+                      :curve   {:type :enum :default "linear" :label "Curve"
+                                :options ["linear" "log"]}}}})

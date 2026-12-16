@@ -324,6 +324,13 @@
                  (done)))
              (fn [e] (is false (str e)) (done))))))
 
+(deftest a-midi-cc-node-rests-at-its-min
+  (let [r (rt/create-runtime (js/OfflineAudioContext. 1 128 44100))]
+    (rt/create-node! r {:id "ranged" :type :midi-cc :data {:cc 74 :min 200 :max 8000 :curve "log"}})
+    (rt/create-node! r {:id "legacy" :type :midi-cc :data {:cc 1}})
+    (is (= 200 (.. (rt/get-node r "ranged") -offset -value)))
+    (is (= 0 (.. (rt/get-node r "legacy") -offset -value)))))
+
 (deftest a-voice-added-later-finds-the-sample-of-its-node
   (let [ctx (js/OfflineAudioContext. 1 128 44100)
         r   (rt/create-runtime ctx)

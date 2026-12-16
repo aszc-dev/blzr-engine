@@ -230,7 +230,8 @@
                               (:options p) (assoc :enum (:options p))
                               (:min p)     (assoc :min (:min p))
                               (:max p)     (assoc :max (:max p))
-                              (:step p)    (assoc :step (:step p))))
+                              (:step p)    (assoc :step (:step p))
+                              (:scale p)   (assoc :scale (:scale p))))
                           (:params spec))}
     (:output-labels spec) (assoc :output-labels (:output-labels spec))
     (:event-outputs spec) (assoc :event-outputs (:event-outputs spec))
@@ -449,7 +450,7 @@
                             "Converts MIDI notes into pitch, gate, velocity and pitch-bend signals.")
 
    :midi-cc (midi-spec->custom (:midi-cc midi/midi-node-specs)
-                               "Converts one MIDI Control Change controller into a 0–1 signal.")
+                               "Converts one MIDI Control Change controller into a signal between Min and Max.")
 
    :clock {:name "Clock"
            :category :midi

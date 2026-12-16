@@ -237,6 +237,7 @@
                          1.0)
               init-val (case type
                          :clock   (* (/ (double (or (:bpm data) 120)) 60.0) div-mult)
+                         :midi-cc (or (:min data) 0)
                          0)
               make-cs  (fn [v]
                          (let [cs (.createConstantSource ctx)]
