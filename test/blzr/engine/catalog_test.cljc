@@ -185,9 +185,10 @@
     (is (= [{:id :pitch :label "Pitch"}
             {:id :gate :label "Gate" :event-kind :gate}
             {:id :velocity :label "Velocity"}
-            {:id :pitch-bend :label "Bend"}]
+            {:id :pitch-bend :label "Bend"}
+            {:id :aftertouch :label "Aftertouch"}]
            midi-out))
-    (is (= (mapv #(+ offset %) (range 4)) (mapv :row midi-rh)))
+    (is (= (mapv #(+ offset %) (range 5)) (mapv :row midi-rh)))
     (is (= (mapv :id midi-out) (mapv :id midi-rh))))
   (let [cc (catalog/node :midi-cc)]
     (is (= [{:id :value :label "Mod Wheel"}] (catalog/output-rows cc {})))

@@ -13,6 +13,8 @@
    :instrument/io {:io/out {:target :master}}})
 
 (deftest minimal-validates       (is (s/validate minimal)))
+(deftest unison-voicing-validates
+  (is (s/validate (assoc minimal :instrument/voicing {:voicing/mode :unison :voicing/voices 5 :voicing/detune 12}))))
 (deftest missing-graph-fails     (is (not (s/validate (dissoc minimal :instrument/graph)))))
 (deftest missing-id-fails        (is (not (s/validate (dissoc minimal :instrument/id)))))
 (deftest explain-returns-data    (is (map? (s/explain (dissoc minimal :instrument/id)))))

@@ -65,7 +65,8 @@
 
 (def Voicing
   [:map
-   [:voicing/mode     [:enum :none :mono :poly :paraphonic]]
+   [:voicing/mode     [:enum :none :mono :poly :unison :paraphonic]]
+   [:voicing/detune   {:optional true} number?]
    [:voicing/voices   {:optional true} :int]
    [:voicing/strategy {:optional true} [:enum :worklet :graph-clone]]
    [:voicing/steal    {:optional true} [:enum :round-robin :oldest :lowest :highest]]

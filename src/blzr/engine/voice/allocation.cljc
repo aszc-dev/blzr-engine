@@ -32,6 +32,39 @@
                                           (conj (vec (:held previous)) (:note previous))))))
      tied?]))
 
+(defn allocate-voices
+  "Like `allocate`, but returns a vector of voice ids: every one of `voice-ids`
+   in :unison mode, else the one chosen. Unison voices are tied only when all
+   of them sound, because a silent one needs its gate opened."
+  [{:voicing/keys [mode legato?] :as voicing} state voice-ids note ts]
+  (if (= mode :unison)
+    (let [ids (vec voice-ids)]
+      (if (empty? ids)
+        [[] state false]
+        (let [tied? (boolean (and legato? (every? #(get-in state [% :active?]) ids)))
+              next-state
+              (reduce (fn [st id]
+                        (let [previous  (get st id)
+                              prev-note (when (:active? previous) (:note previous))
+                              held      (cond-> (vec (:held previous))
+                                          prev-note (conj prev-note))]
+                          (assoc st id
+                                 (cond-> {:note note :active? true :ts ts}
+                                   tied? (assoc :held (filterv #(not= note %) held))))))
+                      state
+                      ids)]
+          [ids next-state tied?])))
+    (let [[id next-state tied?] (allocate voicing state voice-ids note ts)]
+      [(if id [id] []) next-state (boolean (and id tied?))])))
+
+(defn unison-detune-cents
+  "Symmetric detune offset in cents for voice `voice-index` of `voice-count`
+   spread across `detune-cents`."
+  [detune-cents voice-index voice-count]
+  (if (or (nil? detune-cents) (zero? detune-cents) (<= voice-count 1))
+    0.0
+    (* (double detune-cents) (- (/ (double voice-index) (dec voice-count)) 0.5))))
+
 (defn release
   "Returns [released-ids new-state resumed-ids]. A voice playing `note` goes
    inactive, unless it holds earlier notes: then it resumes the latest of them."

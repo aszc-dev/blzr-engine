@@ -17,8 +17,11 @@
 (defn- midi->freq [note]
   (* 440.0 (js/Math.pow 2.0 (/ (- (double note) 69.0) 12.0))))
 
-(defn- set-pitch! [rt id note at]
-  (rt/set-param! rt {:id id :param :offset :value (midi->freq note) :at at}))
+(defn- set-pitch! [rt id note detune-cents at]
+  (rt/set-param! rt {:id id
+                     :param :offset
+                     :value (* (midi->freq note) (js/Math.pow 2.0 (/ detune-cents 1200.0)))
+                     :at at}))
 
 (defn- template-nodes [graph]
   (let [nodes (:nodes graph)]
@@ -48,7 +51,19 @@
           template    (atom graph)
           voice-count (atom initial-n)
           voice-state (atom {})
-          midi-ref    (atom midi-id)]
+          midi-ref    (atom midi-id)
+          pressure    (atom 0.0)
+          voice-ids   #(voice-ids-for @midi-ref @voice-count)
+          detune-of   (fn [id]
+                        (if (= :unison (:voicing/mode voicing))
+                          (allocation/unison-detune-cents (:voicing/detune voicing)
+                                                          (.indexOf (voice-ids) id)
+                                                          @voice-count)
+                          0.0))
+          press!      (fn [ids value at]
+                        (when (and rt @midi-ref)
+                          (doseq [id ids]
+                            (rt/set-aux-param! rt {:id id :aux-key :aftertouch :value value :at at}))))]
       (when rt
         (reconcile/apply-plan! rt ops initial-n))
       {:strategy   :graph-clone
@@ -62,21 +77,22 @@
                      ([note velocity] (note-on! note velocity (.now js/Date) nil))
                      ([note velocity ts] (note-on! note velocity ts nil))
                      ([note velocity ts at]
-                      (let [ids (voice-ids-for @midi-ref @voice-count)
-                            [chosen next-st tied?] (allocation/allocate voicing @voice-state ids note ts)]
+                      (let [[chosen next-st tied?] (allocation/allocate-voices voicing @voice-state (voice-ids) note ts)]
                         (reset! voice-state next-st)
-                        (when (and rt chosen @midi-ref)
+                        (when (and rt @midi-ref)
                           (let [vel (/ (double (or velocity 127)) 127.0)]
-                            (set-pitch! rt chosen note at)
-                            (rt/set-aux-param! rt {:id chosen :aux-key :velocity :value vel :at at})
-                            (when-not tied?
-                              (rt/set-aux-param! rt {:id chosen :aux-key :gate :value 1.0 :at at})
-                              (rt/emit-event! rt {:source-id chosen
-                                                  :source-handle :gate
-                                                  :kind :gate-on
-                                                  :velocity vel
-                                                  :at at}))))
-                        chosen)))
+                            (doseq [id chosen]
+                              (set-pitch! rt id note (detune-of id) at)
+                              (rt/set-aux-param! rt {:id id :aux-key :velocity :value vel :at at})
+                              (when-not tied?
+                                (press! [id] @pressure at)
+                                (rt/set-aux-param! rt {:id id :aux-key :gate :value 1.0 :at at})
+                                (rt/emit-event! rt {:source-id id
+                                                    :source-handle :gate
+                                                    :kind :gate-on
+                                                    :velocity vel
+                                                    :at at})))))
+                        (first chosen))))
        :note-off!  (fn note-off!
                      ([note] (note-off! note nil))
                      ([note at]
@@ -84,7 +100,7 @@
                         (reset! voice-state next-st)
                         (when (and rt @midi-ref)
                           (doseq [id resumed]
-                            (set-pitch! rt id (get-in next-st [id :note]) at))
+                            (set-pitch! rt id (get-in next-st [id :note]) (detune-of id) at))
                           (doseq [id released]
                             (rt/set-aux-param! rt {:id id :aux-key :gate :value 0.0 :at at})
                             (rt/emit-event! rt {:source-id id
@@ -92,6 +108,19 @@
                                                 :kind :gate-off
                                                 :at at})))
                         released)))
+       ;; Aftertouch from 0 to 1: of the whole channel, or of one key.
+       :pressure!  (fn pressure!
+                     ([value] (pressure! value nil))
+                     ([value at]
+                      (reset! pressure value)
+                      (press! (voice-ids) value at)))
+       :key-pressure! (fn key-pressure!
+                        ([note value] (key-pressure! note value nil))
+                        ([note value at]
+                         (press! (for [[id voice] @voice-state
+                                       :when (and (:active? voice) (= note (:note voice)))]
+                                   id)
+                                 value at)))
        :reconcile! (fn reconcile!
                      ([next-graph] (reconcile! next-graph @voice-count))
                      ([next-graph next-n]

@@ -2,7 +2,7 @@
   (:require
    [blzr.engine.runtime :as rt]
    [blzr.engine.voice :as voice]
-   [cljs.test :refer-macros [deftest is]]))
+   [cljs.test :refer-macros [async deftest is]]))
 
 ;; ── mount-voices: the poly seam ────────────────────────────────────────
 
@@ -74,6 +74,36 @@
       (is (= envelope (gain)) "tied notes leave the envelope alone"))
     (is (= ["midi#0"] ((:note-off! pool) 57 0.03)))
     ((:unmount! pool))))
+
+(deftest mount-voices-unison-stacks-detuned-voices
+  (let [ctx   (js/OfflineAudioContext. 1 4410 44100)
+        r     (rt/create-runtime ctx)
+        pool  (voice/mount-voices r {:voicing/mode :unison :voicing/voices 3 :voicing/detune 24
+                                     :voicing/strategy :graph-clone}
+                                  {:nodes {"midi" {:type :midi :data {}}} :edges []})
+        hz    (fn [] (mapv #(js/Math.round (rt/param-value-at r (str "midi#" %) :offset 1.0)) (range 3)))]
+    ((:note-on! pool) 69 100 0 0.0)
+    (is (= [437 440 443] (hz)))
+    (is (= #{"midi#0" "midi#1" "midi#2"} (set ((:note-off! pool) 69 0.1))))
+    ((:unmount! pool))))
+
+(deftest mount-voices-carries-pressure-into-new-voices
+  (async done
+    (let [ctx  (js/OfflineAudioContext. 1 4410 44100)
+          r    (rt/create-runtime ctx)
+          pool (voice/mount-voices r {:voicing/mode :poly :voicing/voices 2 :voicing/strategy :graph-clone}
+                                   {:nodes {"midi" {:type :midi :data {}}} :edges []})]
+      (doseq [id (:voice-ids pool)]
+        (.connect (get (.get (:aux-nodes r) id) :aftertouch) (.-destination ctx)))
+      ((:note-on! pool) 60 100 0 0)
+      ((:key-pressure! pool) 60 0.25 0.02)
+      ((:pressure! pool) 0.5 0.04)
+      ((:note-on! pool) 64 100 1 0.06)
+      (.then (.startRendering ctx)
+             (fn [^js buffer]
+               (let [sum-at #(aget (.getChannelData buffer 0) (js/Math.round (* 44100 %)))]
+                 (is (= [0 0.25 1 1] (mapv sum-at [0.01 0.03 0.05 0.07]))))
+               (done))))))
 
 (deftest mount-voices-default-returns-single
   (is (= {:strategy :none :voices :single}

@@ -16,9 +16,9 @@
   {:midi    {:name "MIDI"
              :category :midi-cv
              :inputs []
-             :outputs [:pitch :gate :velocity :pitch-bend]
-             :cv-outputs [:pitch :gate :velocity :pitch-bend]
-             :output-labels {:pitch "Pitch" :gate "Gate" :velocity "Velocity" :pitch-bend "Bend"}
+             :outputs [:pitch :gate :velocity :pitch-bend :aftertouch]
+             :cv-outputs [:pitch :gate :velocity :pitch-bend :aftertouch]
+             :output-labels {:pitch "Pitch" :gate "Gate" :velocity "Velocity" :pitch-bend "Bend" :aftertouch "Aftertouch"}
              :event-outputs {:gate :gate}
              :handle-inference {"gain"      :gate
                                 "velocity"  :velocity

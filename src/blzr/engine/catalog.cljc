@@ -448,7 +448,7 @@
                       :enum ["white" "pink" "brown"] :default "white" :label "Color"}]}
 
    :midi (midi-spec->custom (:midi midi/midi-node-specs)
-                            "Converts MIDI notes into pitch, gate, velocity and pitch-bend signals.")
+                            "Converts MIDI notes into pitch, gate, velocity, pitch-bend and aftertouch signals.")
 
    :midi-cc (midi-spec->custom (:midi-cc midi/midi-node-specs)
                                "Converts one MIDI Control Change controller into a signal between Min and Max.")

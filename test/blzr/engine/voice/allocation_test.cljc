@@ -166,3 +166,45 @@
 (deftest legato-sounds-the-latest-held-key
   (let [result (tc/quick-check 500 prop-legato-sounds-the-latest-held-key)]
     (is (:pass? result) (pr-str result))))
+
+(def unison {:voicing/mode :unison})
+(def unison-legato {:voicing/mode :unison :voicing/legato? true})
+
+(deftest unison-allocates-every-voice-to-the-same-note
+  (let [[ids1 s1 tied1?] (allocation/allocate-voices unison {} ["v0" "v1" "v2"] 60 10)
+        [ids2 s2 tied2?] (allocation/allocate-voices unison s1 ["v0" "v1" "v2"] 64 20)
+        [released s3 resumed] (allocation/release s2 64)]
+    (is (= ["v0" "v1" "v2"] ids1))
+    (is (false? tied1?))
+    (is (= ["v0" "v1" "v2"] ids2))
+    (is (false? tied2?))
+    (is (= #{"v0" "v1" "v2"} (set released)))
+    (is (empty? resumed))
+    (is (every? #(false? (get-in s3 [% :active?])) ["v0" "v1" "v2"]))))
+
+(deftest unison-legato-ties-and-resumes-all-voices
+  (let [[ids1 s1 tied1?] (allocation/allocate-voices unison-legato {} ["v0" "v1"] 60 10)
+        [ids2 s2 tied2?] (allocation/allocate-voices unison-legato s1 ["v0" "v1"] 64 20)
+        [rel1 s3 res1]   (allocation/release s2 64)
+        [rel2 s4 res2]   (allocation/release s3 60)]
+    (is (= ["v0" "v1"] ids1 ids2))
+    (is (false? tied1?))
+    (is (true? tied2?))
+    (is (empty? rel1))
+    (is (= #{"v0" "v1"} (set res1)))
+    (is (every? #(= 60 (get-in s3 [% :note])) ["v0" "v1"]))
+    (is (= #{"v0" "v1"} (set rel2)))
+    (is (empty? res2))
+    (is (every? #(false? (get-in s4 [% :active?])) ["v0" "v1"]))))
+
+(deftest unison-legato-retriggers-when-some-voices-are-silent
+  (let [state         {"v0" {:note 60 :active? true :ts 1}}
+        [ids _ tied?] (allocation/allocate-voices unison-legato state ["v0" "v1"] 64 2)]
+    (is (= ["v0" "v1"] ids))
+    (is (false? tied?))))
+
+(deftest unison-detune-spreads-symmetrically
+  (is (= [-6.0 -3.0 0.0 3.0 6.0]
+         (mapv #(allocation/unison-detune-cents 12 % 5) (range 5))))
+  (is (= 0.0 (allocation/unison-detune-cents 0 2 5)))
+  (is (= 0.0 (allocation/unison-detune-cents 12 0 1))))
