@@ -22,17 +22,17 @@
 (def ^:private processor
   (memoize #(:class (h/load-processor source {:sample-rate %}))))
 
-(def ^:private waves [:saw :pulse :tri :sine])
+(def ^:private waves [:saw :pulse :tri :sine :pwm-saw])
 
 (defn- render
-  "The four outputs, keyed by wave."
+  "The five outputs, keyed by wave."
   [sr frames params & {:keys [fm sync]}]
   (zipmap waves
           (map #(.subarray (first %) 0 frames)
                (h/render (processor sr) {:frames frames
                                          :inputs [(when fm [fm]) (when sync [sync])]
                                          :params params
-                                         :output-channels [1 1 1 1]}))))
+                                         :output-channels [1 1 1 1 1]}))))
 
 (def ^:private settle 1024)
 
@@ -101,7 +101,7 @@
           pw [0.5 0.2]
           :let [sr one-second
                 out (render sr (whole-seconds sr) {:frequency f0 :pw pw})]
-          [wave margin] [[:saw 13] [:pulse 13] [:tri 10]]]
+          [wave margin] [[:saw 13] [:pulse 13] [:tri 10] [:pwm-saw 13]]]
     (testing (str wave " at " f0 " Hz, pw " pw)
       (is (<= (alias-db (out wave) f0 sr) (- (oracle/naive-alias-db wave f0 pw sr) margin))))))
 
@@ -154,7 +154,7 @@
           out (render sr n {:frequency f :pw pw :index (if backwards? 1 0)}
                       :fm (h/signal {:kind :dc :amplitude -2} n)
                       :sync sync)]
-      (every? #(<= (h/peak (out %)) 1) [:saw :pulse :tri]))))
+      (every? #(<= (h/peak (out %)) 1) [:saw :pulse :tri :pwm-saw]))))
 
 ;; Both start from phase zero, where the backward saw steps at once.
 (deftest a-negative-frequency-mirrors-the-waveform

@@ -17,34 +17,46 @@
 (def ^:private pi PI)
 
 (defn harmonic
-  "Amplitude of harmonic `k` of `wave` (:saw :pulse :tri :sine) with pulse
+  "Amplitude of harmonic `k` of `wave` (:saw :pulse :tri :sine :pwm-saw) with pulse
    width `pw`."
   [wave k pw]
   (case wave
     :saw (/ 2 (* pi k))
     :pulse (/ (* 4 (abs (sin (* pi k pw)))) (* pi k))
     :tri (if (odd? k) (/ 8 (* pi pi k k)) 0)
-    :sine (if (= k 1) 1 0)))
+    :sine (if (= k 1) 1 0)
+    :pwm-saw (let [om (* 2 pi k)
+                   c  (cos (* om pw))
+                   s  (sin (* om pw))
+                   re (+ (/ (* (- (* 2 pw) 1) s) om) (/ (* 2 (- c 1)) (* om om)))
+                   im (- (/ (+ 1 (* (- (* 2 pw) 1) c)) om) (/ (* 2 s) (* om om)))]
+               (* 2 (sqrt (+ (* re re) (* im im)))))))
 
 (defn mean [wave pw]
-  (if (= wave :pulse) (dec (* 2 pw)) 0))
+  (case wave
+    :pulse (dec (* 2 pw))
+    :pwm-saw (- (* pw pw) pw)
+    0))
 
-(defn- total-power [wave]
+(defn- total-power [wave pw]
   (case wave
     :saw (/ 1 3)
     :pulse 1
     :tri (/ 1 3)
-    :sine (/ 1 2)))
+    :sine (/ 1 2)
+    :pwm-saw (let [t (- (* 2 pw) 1)]
+               (/ (+ (* t t t) 1) 6))))
 
 (defn naive-alias-db
   "Power of the components a naive `wave` at `f0` folds below Nyquist, in dB
    relative to its total power."
   [wave f0 pw sample-rate]
-  (let [in-band (reduce + (* (mean wave pw) (mean wave pw))
+  (let [tp (total-power wave pw)
+        in-band (reduce + (* (mean wave pw) (mean wave pw))
                         (for [k (range 1 (inc (quot (/ sample-rate 2) f0)))
                               :let [a (harmonic wave k pw)]]
                           (/ (* a a) 2)))]
-    (* 10 (log10 (/ (- (total-power wave) in-band) (total-power wave))))))
+    (* 10 (log10 (/ (- tp in-band) tp)))))
 
 (defn bessel-j
   "J_n(x) from its power series; exact to double precision for |x| < 20."
@@ -83,7 +95,8 @@
     :saw (dec (* 2 p))
     :pulse (if (< p pw) 1 -1)
     :tri (cond (< p 0.25) (* 4 p) (< p 0.75) (- 2 (* 4 p)) :else (- (* 4 p) 4))
-    :sine (sin (* 2 pi p))))
+    :sine (sin (* 2 pi p))
+    :pwm-saw (if (< p pw) (dec (* 2 p)) 0)))
 
 (defn synced-alias-db
   "Aliasing of a naive `wave` at `slave` Hz hard-synced to `master` Hz, in dB

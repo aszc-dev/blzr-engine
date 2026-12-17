@@ -331,18 +331,19 @@
 
    :vco {:name "VCO"
          :category :source
-         :capability "Band-limited oscillator with saw, pulse, triangle and sine outputs, pulse width, hard sync and through-zero linear FM."
+         :capability "Band-limited oscillator with saw, pulse, triangle, sine and PWM sawtooth outputs, pulse width, hard sync and through-zero linear FM."
          :worklet-name "vco-processor"
          :worklet-options {:numberOfInputs 2
-                           :numberOfOutputs 4
-                           :outputChannelCount [1 1 1 1]
+                           :numberOfOutputs 5
+                           :outputChannelCount [1 1 1 1 1]
                            :channelCount 1
                            :channelCountMode "explicit"}
          :inputs [:fm :sync]
          :input-indices {:fm 0 :sync 1}
-         :outputs [:audio-out :pulse :tri :sine]
-         :output-indices {:audio-out 0 :pulse 1 :tri 2 :sine 3}
-         :output-labels {:audio-out "Saw" :pulse "Pulse" :tri "Tri" :sine "Sine"}
+         :input-labels {:fm "FM" :sync "Sync"}
+         :outputs [:audio-out :pulse :tri :sine :pwm-saw]
+         :output-indices {:audio-out 0 :pulse 1 :tri 2 :sine 3 :pwm-saw 4}
+         :output-labels {:audio-out "Saw" :pulse "Pulse" :tri "Tri" :sine "Sine" :pwm-saw "PWM Saw"}
          :members [{:name :frequency :kind :attribute :widget :param
                     :default 220 :min 0 :max 20000 :label "Freq" :scale :log}
                    {:name :detune :kind :attribute :widget :param
@@ -507,7 +508,7 @@
 
 (def ^:private passthrough-keys
   [:visual :face :cells :create-args :worklet-name :worklet-options
-   :processor-options :input-indices :output-indices :cv-outputs :output-labels :handle-inference
+   :processor-options :input-indices :output-indices :cv-outputs :input-labels :output-labels :handle-inference
    :event-inputs :event-outputs])
 
 (defn derive-node

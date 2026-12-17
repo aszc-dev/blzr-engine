@@ -10,7 +10,7 @@
 // The pulse is high for the first `pw` of the cycle and swings ±1, so its mean
 // is 2·pw − 1, as on a DC-coupled analog VCO.
 
-const SAW = 0, PULSE = 1, TRI = 2, SINE = 3;
+const SAW = 0, PULSE = 1, TRI = 2, SINE = 3, PWM_SAW = 4, WAVES = 5;
 const TWO_PI = 2 * Math.PI;
 
 // A phase just below zero must stay below one: rounding it to exactly 1 would
@@ -26,15 +26,17 @@ function value(wave, p, pw) {
     case SAW: return 2 * p - 1;
     case PULSE: return p < pw ? 1 : -1;
     case TRI: return p < 0.25 ? 4 * p : p < 0.75 ? 2 - 4 * p : 4 * p - 4;
+    case PWM_SAW: return p < pw ? 2 * p - 1 : 0;
     default: return Math.sin(TWO_PI * p);
     }
 }
 
-function slope(wave, p) {
+function slope(wave, p, pw) {
     switch (wave) {
     case SAW: return 2;
     case PULSE: return 0;
     case TRI: return p < 0.25 || p >= 0.75 ? 4 : -4;
+    case PWM_SAW: return p < pw ? 2 : 0;
     default: return TWO_PI * Math.cos(TWO_PI * p);
     }
 }
@@ -55,8 +57,8 @@ class Vco extends AudioWorkletProcessor {
         this.lastSync = 0;
         this.lastDetune = 0;
         this.detuneRatio = 1;
-        this.pending = new Float64Array(4);
-        this.now = new Float64Array(4);
+        this.pending = new Float64Array(WAVES);
+        this.now = new Float64Array(WAVES);
     }
 
     // A step of height h and a slope change of s (per sample) that happened
@@ -85,24 +87,29 @@ class Vco extends AudioWorkletProcessor {
     segment(a, b, tauEnd, dt, pw) {
         if (a === b) return;
         const dir = b > a ? 1 : -1;
+        const adt = Math.abs(dt);
         let tau = Vco.passed(0, a, b, tauEnd, dt);
         if (tau >= 0) {
             this.correct(SAW, tau, -2 * dir, 0);
             this.correct(PULSE, tau, 2 * dir, 0);
+            this.correct(PWM_SAW, tau, -dir, 2 * adt);
         }
         tau = Vco.passed(pw, a, b, tauEnd, dt);
-        if (tau >= 0) this.correct(PULSE, tau, -2 * dir, 0);
+        if (tau >= 0) {
+            this.correct(PULSE, tau, -2 * dir, 0);
+            this.correct(PWM_SAW, tau, (1 - 2 * pw) * dir, -2 * adt);
+        }
         tau = Vco.passed(0.25, a, b, tauEnd, dt);
-        if (tau >= 0) this.correct(TRI, tau, 0, -8 * Math.abs(dt));
+        if (tau >= 0) this.correct(TRI, tau, 0, -8 * adt);
         tau = Vco.passed(0.75, a, b, tauEnd, dt);
-        if (tau >= 0) this.correct(TRI, tau, 0, 8 * Math.abs(dt));
+        if (tau >= 0) this.correct(TRI, tau, 0, 8 * adt);
     }
 
     // Hard sync tau samples before the current sample, from phase p to 0.
     reset(p, tau, dt, pw) {
-        for (let w = SAW; w <= SINE; w++) {
+        for (let w = SAW; w < WAVES; w++) {
             const h = value(w, 0, pw) - value(w, p, pw);
-            const s = (slope(w, 0) - slope(w, p)) * dt;
+            const s = (slope(w, 0, pw) - slope(w, p, pw)) * dt;
             if (h !== 0 || s !== 0) this.correct(w, tau, h, s);
         }
     }
@@ -146,7 +153,7 @@ class Vco extends AudioWorkletProcessor {
             }
             this.phase = wrap(p);
 
-            for (let w = SAW; w <= SINE; w++) {
+            for (let w = SAW; w < WAVES; w++) {
                 if (outs[w]) outs[w][i] = pending[w];
                 pending[w] = value(w, this.phase, pw) + now[w];
             }
