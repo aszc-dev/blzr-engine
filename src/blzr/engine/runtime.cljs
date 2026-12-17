@@ -7,6 +7,7 @@
    [blzr.engine.catalog :as catalog]
    [blzr.engine.events :as events]
    [blzr.engine.granular :as granular]
+   [blzr.engine.midi.controllers :as controllers]
    [blzr.engine.webaudio :as webaudio]
    [clojure.string :as str]
    [lambdaisland.glogi :as log]
@@ -204,6 +205,15 @@
               (when (and (= :in type) (not (.has aux-nodes id)))
                 (attach-input! rt id (.get node-data id))))))
 
+(defn- constant-source [ctx value]
+  (let [source (.createConstantSource ctx)]
+    (set! (.. source -offset -value) value)
+    (webaudio/start! source)
+    source))
+
+(defn- controller-rest-values [data]
+  (into {} (map (juxt :handle :min)) (controllers/further data)))
+
 (defn create-node!
   "Creates the Web Audio node for {:keys [id type data]} from its spec. A
    source starts at `start-at`, by default the open batch's start time."
@@ -239,15 +249,12 @@
                          :clock   (* (/ (double (or (:bpm data) 120)) 60.0) div-mult)
                          :midi-cc (or (:min data) 0)
                          0)
-              make-cs  (fn [v]
-                         (let [cs (.createConstantSource ctx)]
-                           (set! (.. cs -offset -value) v)
-                           (webaudio/start! cs)
-                           cs))
-              [_main-out & aux-outs] (:cv-outputs spec)]
-          (.set nodes id (make-cs init-val))
-          (when (seq aux-outs)
-            (.set aux-nodes id (into {} (map (fn [k] [k (make-cs 0)]) aux-outs))))
+              aux-vals (if (= :midi-cc type)
+                         (controller-rest-values data)
+                         (zipmap (rest (:cv-outputs spec)) (repeat 0)))]
+          (.set nodes id (constant-source ctx init-val))
+          (when (seq aux-vals)
+            (.set aux-nodes id (update-vals aux-vals #(constant-source ctx %))))
           (log/info :audio {:msg "Created MIDI CV Node" :id id :type type}))
 
         (= type :in)
@@ -409,7 +416,21 @@
                    (update old-data :automations dissoc param))]
     (.set node-data id new-data)))
 
-(declare rebuild-node!)
+(declare rebuild-node! stop-and-disconnect!)
+
+(defn- sync-controllers!
+  "Gives a MIDI CC node one source per controller in `data`, keeping those it
+   has."
+  [{:keys [ctx aux-nodes]} id data]
+  (let [wanted  (controller-rest-values data)
+        current (.get aux-nodes id)]
+    (doseq [[handle source] current
+            :when (not (contains? wanted handle))]
+      (stop-and-disconnect! source))
+    (.set aux-nodes id (into {}
+                             (map (fn [[handle value]]
+                                    [handle (or (get current handle) (constant-source ctx value))]))
+                             wanted))))
 
 (defn set-param!
   [{:keys [ctx nodes aux-nodes node-types node-data buffers node-specs] :as rt} {:keys [id param value at]}]
@@ -425,6 +446,9 @@
           (.set buffers (buffer-key id) value))
         (.set node-data id new-data)
         (cond
+          (and (= :midi-cc node-type) (= :controls param))
+          (sync-controllers! rt id new-data)
+
           (processor-option? param)
           (.postMessage (.-port node) (clj->js {param value}))
 
@@ -568,7 +592,7 @@
             (cond
               (and normalized-source-handle
                    (not (case normalized-source-handle ("audio-out" "out") normalized-source-handle nil))
-                   (cv-set explicit))
+                   (or (cv-set explicit) (catalog/cv-output? (catalog/node src-type) explicit)))
               explicit
 
               :else

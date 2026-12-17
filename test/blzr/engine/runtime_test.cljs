@@ -331,6 +331,21 @@
     (is (= 200 (.. (rt/get-node r "ranged") -offset -value)))
     (is (= 0 (.. (rt/get-node r "legacy") -offset -value)))))
 
+(deftest a-midi-cc-node-has-a-source-per-controller
+  (let [r       (rt/create-runtime (js/OfflineAudioContext. 1 128 44100))
+        source  #(rt/resolve-source-node r "cc" % :frequency)
+        cutoff  {:handle :value-2 :cc 74 :min 200 :max 8000 :curve "log"}
+        release {:handle :value-3 :cc 72 :min 0.1 :max 2 :curve "log"}]
+    (rt/create-node! r {:id "cc" :type :midi-cc :data {:cc 1 :controls [cutoff]}})
+    (let [main (source "value") second-source (source "value-2")]
+      (is (not (identical? main second-source)))
+      (is (= 200 (.. second-source -offset -value)))
+      (rt/set-param! r {:id "cc" :param :controls :value [cutoff release]})
+      (is (identical? second-source (source "value-2")) "a cable on it stays connected")
+      (is (< (js/Math.abs (- 0.1 (.. (source "value-3") -offset -value))) 1e-6))
+      (rt/set-param! r {:id "cc" :param :controls :value [release]})
+      (is (= #{:value-3} (set (keys (.get (:aux-nodes r) "cc"))))))))
+
 (deftest a-voice-added-later-finds-the-sample-of-its-node
   (let [ctx (js/OfflineAudioContext. 1 128 44100)
         r   (rt/create-runtime ctx)

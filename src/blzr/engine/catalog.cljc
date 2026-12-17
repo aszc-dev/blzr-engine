@@ -5,6 +5,7 @@
   #?(:cljs (:require-macros [blzr.engine.catalog :refer [compiled-catalog]]))
   (:require [blzr.engine.dsp.metal :as metal]
             [blzr.engine.events :as events]
+            [blzr.engine.midi.controllers :as controllers]
             [blzr.engine.midi.specs :as midi]
             #?(:clj [clojure.edn :as edn])
             #?(:clj [clojure.java.io :as io])
@@ -658,18 +659,34 @@
                              (face node)))]
      (into static-rows gate-rows))))
 
+(defn- controllers? [node]
+  (= :midi-cc (:key node)))
+
+(defn cv-output?
+  "Whether `handle` of `node` carries a control signal. Handles of controllers
+   added to a MIDI CC node count, whether or not the node has them now."
+  [node handle]
+  (let [handle (keyword handle)]
+    (boolean (or (some #{handle} (:cv-outputs node))
+                 (and handle (controllers? node) (controllers/handle? handle))))))
+
+(defn- cv-outputs [node data]
+  (into (vec (:cv-outputs node))
+        (when (controllers? node) (map :handle (controllers/further data)))))
+
 (defn- resolve-output-label [node id data]
-  (let [spec (get-in node [:output-labels id])]
+  (let [label (get-in node [:output-labels id])
+        cc    (when (controllers? node) (:cc (controllers/find-by-handle data id)))]
     (cond
-      (string? spec)     spec
-      (= :cc-label spec) (midi/cc-label (int (if (number? (:cc data)) (:cc data) 1)))
-      :else              (str/capitalize (name id)))))
+      cc              (midi/cc-label (int (if (number? cc) cc 1)))
+      (string? label) label
+      :else           (str/capitalize (name id)))))
 
 (defn output-rows
   ([node] (output-rows node nil))
   ([node data]
    (let [ev-outs (:event-outputs node)
-         cv-outs (vec (or (:cv-outputs node) []))
+         cv-outs (cv-outputs node data)
          cv-set  (set cv-outs)
          cv-rows (mapv (fn [id]
                          (cond-> {:id    id

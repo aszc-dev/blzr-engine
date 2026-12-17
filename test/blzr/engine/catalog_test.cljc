@@ -1,5 +1,6 @@
 (ns blzr.engine.catalog-test
   (:require [blzr.engine.catalog :as catalog]
+            [blzr.engine.midi.controllers :as controllers]
             [clojure.test :refer [deftest is testing]]))
 
 (deftest catalog-covers-every-engine-node-and-spec-era-additions
@@ -203,3 +204,15 @@
   (is (= :routing (catalog/node-category :nonexistent)))
   (is (= "Oscillator" (catalog/node-name :osc)))
   (is (= "unknown" (catalog/node-name :unknown))))
+
+(deftest a-midi-cc-node-has-an-output-per-controller
+  (let [cc   (catalog/node :midi-cc)
+        data {:cc 1 :controls [{:handle :value-2 :cc 74} {:handle :value-5 :cc 21}]}]
+    (is (= [[:value "Mod Wheel"] [:value-2 "Cutoff"] [:value-5 "CC 21"]]
+           (map (juxt :id :label) (catalog/output-rows cc data))))
+    (is (= [:value :value-2 :value-5]
+           (keep #(when (= :right (:side %)) (:id %)) (catalog/geometry cc data))))
+    (is (catalog/cv-output? cc "value-2"))
+    (is (not (catalog/cv-output? cc "result")))
+    (is (not (catalog/cv-output? (catalog/node :osc) "value-2")))
+    (is (= :value-6 (:handle (peek (controllers/add data {:cc 7})))))))
