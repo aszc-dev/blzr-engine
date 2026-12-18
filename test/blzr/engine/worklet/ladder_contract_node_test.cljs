@@ -45,6 +45,8 @@
    ;; Stinchcombe TB-303 diode ladder: k = 16.5 * skew(r), 10 Hz feedback HPF.
    :diode-max-k 16.5
    :diode-hpf-hz 10
+   ;; The IR3109's poles reach about 36 kHz, so an open filter is nearly flat.
+   :ota-ceiling {:cutoff 36000 :tolerance-db 1.5}
    :tb303-magnitude {:tolerance-db 0.6 :max-cutoff-per-sr (/ 1 40)}
    :tb303-peak {:tolerance-cents 10}
    :tap-dc {:tolerance-db 0.05}
@@ -103,6 +105,15 @@
                               (oracle/moog-db {:k (transistor-k r) :n tap} x)))
               tolerance-db)
           (str mode ", sr " sr ", cutoff " cutoff ", resonance " r ", tap " tap ", at " x " fc")))))
+
+(deftest ota-opens-past-the-audio-band
+  (let [{:keys [cutoff tolerance-db]} (claims :ota-ceiling)]
+    (doseq [sr [44100 48000]
+            :let [ir (first (impulse-responses sr "ota" {:frequency 20000 :detune 4800 :resonance 0}))]
+            frequency [5000 10000]]
+      (is (<= (js/Math.abs (- (gain-db ir frequency sr) (oracle/moog-db {:k 0 :n 4} (/ frequency cutoff))))
+              tolerance-db)
+          (str "sr " sr ", " frequency " Hz")))))
 
 (deftest transistor-resonance-peaks-where-the-moog-ladder-does
   (doseq [mode ["transistor" "ota"]

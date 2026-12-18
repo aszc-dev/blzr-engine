@@ -20,6 +20,9 @@ const SELF_OSCILLATION_MARGIN = 1.03;
 const TAPER_DB = 50;
 const TAPER_END = 0.97;
 const DIODE_MAX_K = 16.5;
+// The IR3109 runs out of control current near 36 kHz, well above the audio
+// band, so an open ota filter loses less treble than the other two.
+const OTA_MAX_CUTOFF_HZ = 36000;
 const FEEDBACK_HIGHPASS_HZ = { diode: 10, transistor: 0, ota: 0 };
 const TAP_DC_GAIN = { diode: [4, 3, 2], transistor: [1, 1, 1], ota: [1, 1, 1] };
 
@@ -170,8 +173,8 @@ class LadderProcessor extends AudioWorkletProcessor {
         this.lastFrequency = frequency;
         this.lastDetune = detune;
         this.lastResonance = resonance;
-        const nyquistGuard = Math.min(20000, 0.45 * sampleRate);
-        const cutoff = Math.min(nyquistGuard, Math.max(10, frequency * Math.pow(2, detune / 1200)));
+        const ceiling = this.mode === "ota" ? OTA_MAX_CUTOFF_HZ : Math.min(20000, 0.45 * sampleRate);
+        const cutoff = Math.min(ceiling, Math.max(10, frequency * Math.pow(2, detune / 1200)));
         const raw = Math.min(1, Math.max(0, resonance));
         if (this.mode === "diode") {
             const g = Math.tan(Math.PI * cutoff / this.osRate) * Math.SQRT1_2;
