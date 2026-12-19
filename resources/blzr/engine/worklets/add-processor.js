@@ -3,7 +3,14 @@ class AddProcessor extends AudioWorkletProcessor {
         return [{ name: "b", defaultValue: 0 }];
     }
 
+    constructor() {
+        super();
+        this.stopped = false;
+        this.port.onmessage = (e) => { if (e.data && e.data.stop) this.stopped = true; };
+    }
+
     process(inputs, outputs, parameters) {
+        if (this.stopped) return false;
         const output = outputs[0];
         const inputA = inputs[0];
         const paramB = parameters.b;

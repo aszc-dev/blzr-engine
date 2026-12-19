@@ -51,6 +51,7 @@ class Korg35Processor extends AudioWorkletProcessor {
 
     constructor(options) {
         super();
+        this.stopped = false;
         this.mode = "lowpass";
         this.lastFrequency = NaN;
         this.lastDetune = NaN;
@@ -68,6 +69,7 @@ class Korg35Processor extends AudioWorkletProcessor {
         this.k = 0;
         this.setMode((options && options.processorOptions && options.processorOptions.mode) || "lowpass");
         this.port.onmessage = (e) => {
+            if (e.data && e.data.stop) { this.stopped = true; return; }
             if (e.data && e.data.mode) this.setMode(e.data.mode);
         };
     }
@@ -158,6 +160,7 @@ class Korg35Processor extends AudioWorkletProcessor {
     }
 
     process(inputs, outputs, parameters) {
+        if (this.stopped) return false;
         const input = inputs[0] && inputs[0][0];
         const output = outputs[0][0];
         const n = output.length;

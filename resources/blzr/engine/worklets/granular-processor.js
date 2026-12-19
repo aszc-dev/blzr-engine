@@ -66,6 +66,7 @@ class GranularProcessor extends AudioWorkletProcessor {
 
   constructor() {
     super();
+        this.stopped = false;
 
     this._sample = null; // Float32Array, mono
     this._frames = 0;
@@ -90,6 +91,7 @@ class GranularProcessor extends AudioWorkletProcessor {
     this._grainListeners = 0;
 
     this.port.onmessage = (e) => {
+            if (e.data && e.data.stop) { this.stopped = true; return; }
       const msg = e.data;
       if (msg.type === "sample") {
         this._sample = msg.data;
@@ -133,6 +135,7 @@ class GranularProcessor extends AudioWorkletProcessor {
   }
 
   process(_inputs, outputs, parameters) {
+        if (this.stopped) return false;
     const out = outputs[0];
     const outL = out[0];
     const outR = out.length > 1 ? out[1] : out[0];

@@ -52,6 +52,7 @@ class SvfProcessor extends AudioWorkletProcessor {
 
     constructor() {
         super();
+        this.stopped = false;
         this.lastFrequency = NaN;
         this.lastDetune = NaN;
         this.lastResonance = NaN;
@@ -70,6 +71,7 @@ class SvfProcessor extends AudioWorkletProcessor {
         this.notch = 0;
         this.activeMask = 15;
         this.port.onmessage = (e) => {
+            if (e.data && e.data.stop) { this.stopped = true; return; }
             if (e.data && typeof e.data.activeOutputs === "number") {
                 const next = e.data.activeOutputs | 0;
                 const added = next & ~this.activeMask;
@@ -137,6 +139,7 @@ class SvfProcessor extends AudioWorkletProcessor {
     }
 
     process(inputs, outputs, parameters) {
+        if (this.stopped) return false;
         const input = inputs[0] && inputs[0][0];
         const outCount = Math.min(outputs.length, 4);
         const n = outputs[0][0].length;

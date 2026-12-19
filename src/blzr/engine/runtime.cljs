@@ -299,7 +299,11 @@
             (doseq [[k v] (:params spec)]
               (let [val (get data k (:default v))
                     p (.get (.-parameters n) (name k))]
-                (when p (set! (.-value p) val))))
+                (when p
+                  (set! (.-value p)
+                        (if (number? val)
+                          (js/Math.max (.-minValue p) (js/Math.min (.-maxValue p) val))
+                          val)))))
             (when (and (= type :granular) (:buffer data))
               (granular/load-sample! n (audio-buffer->mono (:buffer data)) (.-length (:buffer data))))
             (.set nodes id n)
@@ -538,6 +542,8 @@
 (defn- stop-and-disconnect! [node]
   (when node
     (try
+      (when-let [port (.-port node)]
+        (.postMessage port #js {:stop true}))
       (when (exists? (.-stop node)) (.stop node))
       (when (exists? (.-disconnect node)) (.disconnect node))
       (catch js/Error _))))
@@ -908,11 +914,7 @@
    teardown (test isolation / context close) — unlike reset-graph!, this also
    drops the master bus and loaded samples."
   [{:keys [nodes aux-nodes node-types node-data buffers edges timelines master-bus-state]}]
-  (.forEach nodes (fn [node _id]
-                    (try
-                      (when (exists? (.-stop node)) (.stop node))
-                      (when (exists? (.-disconnect node)) (.disconnect node))
-                      (catch js/Error _))))
+  (.forEach nodes (fn [node _id] (stop-and-disconnect! node)))
   (when-let [bus (some-> master-bus-state deref :node)]
     (stop-and-disconnect! bus))
   (when master-bus-state

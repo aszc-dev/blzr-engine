@@ -12,12 +12,15 @@ class Slew extends AudioWorkletProcessor {
 
     constructor() {
         super();
+        this.stopped = false;
+        this.port.onmessage = (e) => { if (e.data && e.data.stop) this.stopped = true; };
         this.y = 0;
         this.lastTau = NaN;
         this.coef = 0;
     }
 
     process(inputs, outputs, parameters) {
+        if (this.stopped) return false;
         const x = inputs[0] && inputs[0][0];
         const out = outputs[0][0];
         const rise = parameters.rise;

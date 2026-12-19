@@ -12,10 +12,13 @@ class EnvelopeFollower extends AudioWorkletProcessor {
 
     constructor() {
         super();
+        this.stopped = false;
+        this.port.onmessage = (e) => { if (e.data && e.data.stop) this.stopped = true; };
         this._env = 0;
     }
 
     process(inputs, outputs, parameters) {
+        if (this.stopped) return false;
         const inCh  = inputs[0] && inputs[0][0];
         const outCh = outputs[0][0];
         const sr = sampleRate;

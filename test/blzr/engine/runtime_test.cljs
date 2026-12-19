@@ -366,3 +366,11 @@
     (rt/reset-graph! r)
     (is (= 1 @stopped))
     (is (not (rt/has-node? r "o")))))
+
+(deftest reset-graph-posts-stop-to-worklet-ports
+  (let [r      (rt/create-runtime (js/OfflineAudioContext. 1 128 44100))
+        posted (atom [])]
+    (.set (:nodes r) "w" #js {:port #js {:postMessage #(swap! posted conj (.-stop %))}
+                              :disconnect (fn [])})
+    (rt/reset-graph! r)
+    (is (= [true] @posted))))

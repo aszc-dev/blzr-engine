@@ -9,11 +9,13 @@ const LOW = 0.25;
 class SampleHold extends AudioWorkletProcessor {
     constructor(options) {
         super();
+        this.stopped = false;
         this.track = false;
         this.high = false;
         this.held = 0;
         this.setMode((options && options.processorOptions && options.processorOptions.mode) || "sample");
         this.port.onmessage = (e) => {
+            if (e.data && e.data.stop) { this.stopped = true; return; }
             if (e.data && e.data.mode) this.setMode(e.data.mode);
         };
     }
@@ -23,6 +25,7 @@ class SampleHold extends AudioWorkletProcessor {
     }
 
     process(inputs, outputs) {
+        if (this.stopped) return false;
         const x = inputs[0] && inputs[0][0];
         const trig = inputs[1] && inputs[1][0];
         const out = outputs[0][0];

@@ -110,6 +110,7 @@ class LadderProcessor extends AudioWorkletProcessor {
 
     constructor(options) {
         super();
+        this.stopped = false;
         this.mode = "diode";
         this.lastFrequency = NaN;
         this.lastDetune = NaN;
@@ -142,6 +143,7 @@ class LadderProcessor extends AudioWorkletProcessor {
         this.activeMask = 15;
         this.setMode((options && options.processorOptions && options.processorOptions.mode) || "diode");
         this.port.onmessage = (e) => {
+            if (e.data && e.data.stop) { this.stopped = true; return; }
             if (!e.data) return;
             if (e.data.mode) this.setMode(e.data.mode);
             if (typeof e.data.activeOutputs === "number") {
@@ -335,6 +337,7 @@ class LadderProcessor extends AudioWorkletProcessor {
     }
 
     process(inputs, outputs, parameters) {
+        if (this.stopped) return false;
         const input = inputs[0] && inputs[0][0];
         const outCount = Math.min(outputs.length, 4);
         const n = outputs[0][0].length;

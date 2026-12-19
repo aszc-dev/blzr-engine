@@ -53,6 +53,8 @@ class Vco extends AudioWorkletProcessor {
 
     constructor() {
         super();
+        this.stopped = false;
+        this.port.onmessage = (e) => { if (e.data && e.data.stop) this.stopped = true; };
         this.phase = 0;
         this.lastSync = 0;
         this.lastDetune = 0;
@@ -115,6 +117,7 @@ class Vco extends AudioWorkletProcessor {
     }
 
     process(inputs, outputs, parameters) {
+        if (this.stopped) return false;
         const fm = inputs[0] && inputs[0][0];
         const sync = inputs[1] && inputs[1][0];
         const outs = outputs.map((o) => o[0]);

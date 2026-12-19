@@ -59,6 +59,7 @@ class NoiseProcessor extends AudioWorkletProcessor {
 
     constructor(options) {
         super();
+        this.stopped = false;
         this.banks = {
             white: filterBank([], [], [1]),
             pink: pinkBank(sampleRate),
@@ -67,6 +68,7 @@ class NoiseProcessor extends AudioWorkletProcessor {
         this.bank = this.banks.white;
         this.setType((options.processorOptions && options.processorOptions.type) || "white");
         this.port.onmessage = (e) => {
+            if (e.data && e.data.stop) { this.stopped = true; return; }
             if (e.data.type !== undefined) this.setType(e.data.type);
         };
     }
@@ -76,6 +78,7 @@ class NoiseProcessor extends AudioWorkletProcessor {
     }
 
     process(inputs, outputs) {
+        if (this.stopped) return false;
         const { poles, gains, direct, state, history } = this.bank;
         const output = outputs[0];
         for (let ch = 0; ch < output.length; ch++) {
