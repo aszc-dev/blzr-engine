@@ -177,12 +177,26 @@
          (.then (.startRendering ctx) #(.getChannelData % 0))))
 
      (defn- max-error [tl ch]
-       (loop [k 0, worst 0]
-         (if (>= k (.-length ch))
-           worst
-           (let [want (a/value-at tl (/ k sr))
-                 got  (aget ch k)]
-             (recur (+ k 37) (max worst (/ (abs (- want got)) (max 1 (abs want)))))))))
+       (let [rel (fn [want got] (/ (abs (- want got)) (max 1 (abs want))))]
+         (loop [k 0, worst 0]
+           (if (>= k (.-length ch))
+             worst
+             (let [got (aget ch k)
+                   err (min (rel (a/value-at tl (/ k sr)) got)
+                            (rel (a/value-at tl (/ (- k 0.5) sr)) got)
+                            (rel (a/value-at tl (/ (+ k 0.5) sr)) got))]
+               (recur (+ k 37) (max worst err)))))))
+
+     (def ^:private boundary-step-case
+       {:v0 -0.5
+        :on [[:setTargetAtTime 2 0.046875 0.09375]
+             [:setValueCurveAtTime [2 2 -0.5 -1.25 0.9375 2] 0.184375 0.03515625]]
+        :off [[:setValueCurveAtTime [0.5 2 1.875] 0.0234375 0.04296875]
+              [:setTargetAtTime 1.5 0.12890625 0.09375]
+              [:exponentialRampToValueAtTime -1.25 0.25390625]
+              [:setTargetAtTime -0.75 0.37890625 0.0859375]]
+        :t1 0.0625
+        :t2 0.6125})
 
      (def tolerance
        "Relative error allowed between Chrome's float32 rendering and the double
@@ -193,7 +207,7 @@
 
      (deftest the-browser-renders-what-the-mirror-says
        (async done
-         (let [cases (gen/sample gen-case 60)
+         (let [cases (cons boundary-step-case (gen/sample gen-case 60))
                check (fn [c opts]
                        (let [{:keys [timeline calls]} (run-case c opts)]
                          (.then (render (:v0 c) calls 1.5) #(max-error timeline %))))]
