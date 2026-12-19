@@ -29,7 +29,7 @@
    Returns nil."
   [^js/Float32Array samples ^js/Float32Array out-re ^js/Float32Array out-im _scratch]
   (let [n (.-length samples)
-        inst (instance-for n)
+        ^js inst (instance-for n)
         complex (out-buffer-for n)]
     (.realTransform inst complex samples)
     (dotimes [k n]
