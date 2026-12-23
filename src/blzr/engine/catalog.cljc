@@ -402,6 +402,32 @@
                    {:name :drive :kind :attribute :widget :param
                     :default 1 :min 0.5 :max 20 :step 0.01 :label "Drive" :scale :log}]}
 
+   :svf-hplp {:name "SVF HP+LP"
+              :category :effect
+              :capability "Two state variable filters in series, highpass then lowpass, in one oversampled processor (CS-80 dual VCF): independent cutoff, detune and resonance per stage, one shared drive."
+              :worklet-name "svf-hplp-processor"
+              :worklet-options {:numberOfOutputs 1
+                                :outputChannelCount [1]
+                                :channelCount 1
+                                :channelCountMode "explicit"}
+              :cells 2
+              :inputs [:audio-in]
+              :outputs [:audio-out]
+              :members [{:name :hpFrequency :kind :attribute :widget :param
+                         :default 100 :min 10 :max 20000 :label "HP cutoff" :scale :log}
+                        {:name :hpDetune :kind :attribute :widget :param
+                         :default 0 :min -9600 :max 9600 :step 1 :label "HP detune"}
+                        {:name :hpResonance :kind :attribute :widget :param
+                         :default 0 :min 0 :max 1 :step 0.001 :label "HP Res"}
+                        {:name :lpFrequency :kind :attribute :widget :param
+                         :default 1000 :min 10 :max 20000 :label "LP cutoff" :scale :log}
+                        {:name :lpDetune :kind :attribute :widget :param
+                         :default 0 :min -9600 :max 9600 :step 1 :label "LP detune"}
+                        {:name :lpResonance :kind :attribute :widget :param
+                         :default 0 :min 0 :max 1 :step 0.001 :label "LP Res"}
+                        {:name :drive :kind :attribute :widget :param
+                         :default 1 :min 0.5 :max 20 :step 0.01 :label "Drive" :scale :log}]}
+
    :korg35 {:name "Korg35"
             :category :effect
             :capability "Two-pole Sallen-Key filter with diode feedback clipping (MS-20): lowpass or highpass without passband loss."

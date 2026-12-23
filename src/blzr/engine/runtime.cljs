@@ -96,6 +96,7 @@
    "granular-processor.js"
    "ladder-processor.js"
    "svf-processor.js"
+   "svf-hplp-processor.js"
    "korg35-processor.js"
    "sample-hold-processor.js"
    "slew-processor.js"

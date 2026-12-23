@@ -98,6 +98,22 @@
               :monotone-within (fn [{:keys [frequency detune]} sample-rate]
                                  (<= (* frequency (js/Math.pow 2 (/ detune 1200))) (/ sample-rate 4)))
               :self-oscillates? (fn [{:keys [resonance]}] (>= resonance 0.95))}
+   :svf-hplp {:bound (constantly 12)
+              :silent? true
+              :zero-mean? true
+              :settle-s (fn [{:keys [hpFrequency hpDetune hpResonance lpFrequency lpDetune lpResonance drive]}]
+                          (let [stage (fn [frequency detune resonance]
+                                        (let [fc (max 10 (* frequency (js/Math.pow 2 (/ detune 1200))))
+                                              two-r (* js/Math.SQRT2 (js/Math.pow 10 (* -2 resonance)))]
+                                          (/ (* 10 (max 1 (/ drive 2))) (* 2 js/Math.PI fc two-r))))]
+                            (max 0.5 (stage hpFrequency hpDetune hpResonance) (stage lpFrequency lpDetune lpResonance))))
+              :smooth #{:drive}
+              :monotone {:lpFrequency :up}
+              :monotone-within (fn [{:keys [lpFrequency lpDetune hpResonance]} sample-rate]
+                                 (and (<= (* lpFrequency (js/Math.pow 2 (/ lpDetune 1200))) (/ sample-rate 4))
+                                      (< hpResonance 0.5)))
+              :self-oscillates? (fn [{:keys [hpResonance lpResonance]}]
+                                  (or (>= hpResonance 0.95) (>= lpResonance 0.95)))}
    :korg35   {:bound (constantly 6)
               :silent? true
               :zero-mean? true
