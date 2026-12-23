@@ -28,6 +28,7 @@ const DAMP_LIMIT = 0.5;
 const TAPER_DB = 40;
 const TAPER_END = 0.97;
 const SELF_OSC_DAMP = -0.04;
+const AT_END = Math.SQRT2 * Math.pow(10, -TAPER_DB * TAPER_END / 20);
 const NEWTON_TOLERANCE = 1e-4;
 const FLUSH = 1e-30;
 const CENTS_TO_NEPER = Math.LN2 / 1200;
@@ -65,8 +66,15 @@ function upsample(up, h, j) {
 
 function decimate(history, start) {
     let sum = 0;
-    for (let i = 0, j = start, k = start + FIR_TAPS - 1; i < FIR_TAPS / 2; i++, j++, k--) {
-        sum += FIR_HALF[i] * (history[j] + history[k]);
+    let j = start;
+    let k = start + FIR_TAPS - 1;
+    for (let i = 0; i < 32; i += 4) {
+        sum += FIR_HALF[i] * (history[j] + history[k])
+             + FIR_HALF[i + 1] * (history[j + 1] + history[k - 1])
+             + FIR_HALF[i + 2] * (history[j + 2] + history[k - 2])
+             + FIR_HALF[i + 3] * (history[j + 3] + history[k - 3]);
+        j += 4;
+        k -= 4;
     }
     return sum;
 }
@@ -78,8 +86,7 @@ function tanPade(x) {
 
 function dampingFromResonance(raw) {
     if (raw <= TAPER_END) return Math.SQRT2 * Math.pow(10, -TAPER_DB * raw / 20);
-    const atEnd = Math.SQRT2 * Math.pow(10, -TAPER_DB * TAPER_END / 20);
-    return atEnd + (SELF_OSC_DAMP - atEnd) * (raw - TAPER_END) / (1 - TAPER_END);
+    return AT_END + (SELF_OSC_DAMP - AT_END) * (raw - TAPER_END) / (1 - TAPER_END);
 }
 
 class SvfProcessor extends AudioWorkletProcessor {
@@ -159,17 +166,20 @@ class SvfProcessor extends AudioWorkletProcessor {
         }
         if (recomputeDamping) {
             this.invDenomLin = 1 / (1 + this.g * (Math.max(0, this.twoR) + this.g));
+            return true;
         }
+        return false;
     }
 
     updateDrive(drive) {
-        if (drive === this.lastDrive) return;
+        if (drive === this.lastDrive) return false;
         this.lastDrive = drive;
         this.drive = drive;
         this.invH = drive / HEADROOM;
         this.hOverD = HEADROOM / drive;
         this.invDh = drive / DAMP_HEADROOM;
         this.dhOverD = DAMP_HEADROOM / drive;
+        return true;
     }
 
     process(inputs, outputs, parameters) {
@@ -202,20 +212,33 @@ class SvfProcessor extends AudioWorkletProcessor {
 
         this.updateCoefficients(frequency[0], detune[0], resonance[0]);
         this.updateDrive(drive[0]);
+        let g = this.g;
+        let twoR = this.twoR;
+        let invDenomLin = this.invDenomLin;
+        let drv = this.drive;
+        let invH = this.invH;
+        let invDh = this.invDh;
+        let dhOverD = this.dhOverD;
+        let gHOverD = g * this.hOverD;
 
         for (let i = 0; i < n; i++) {
             if (i > 0) {
-                if (coefficientsMove) this.updateCoefficients(frequency[i * fStep], detune[i * dStep], resonance[i * rStep]);
-                if (driveStep) this.updateDrive(drive[i]);
+                let dirty = false;
+                if (coefficientsMove && this.updateCoefficients(frequency[i * fStep], detune[i * dStep], resonance[i * rStep])) {
+                    g = this.g;
+                    twoR = this.twoR;
+                    invDenomLin = this.invDenomLin;
+                    dirty = true;
+                }
+                if (driveStep && this.updateDrive(drive[i])) {
+                    drv = this.drive;
+                    invH = this.invH;
+                    invDh = this.invDh;
+                    dhOverD = this.dhOverD;
+                    dirty = true;
+                }
+                if (dirty) gHOverD = g * this.hOverD;
             }
-            const g = this.g;
-            const twoR = this.twoR;
-            const invDenomLin = this.invDenomLin;
-            const drv = this.drive;
-            const invH = this.invH;
-            const invDh = this.invDh;
-            const dhOverD = this.dhOverD;
-            const gHOverD = g * this.hOverD;
 
             inPos = inPos === UP_TAPS - 1 ? 0 : inPos + 1;
             hist[inPos] = hist[inPos + UP_TAPS] = input ? input[i] : 0;
@@ -229,27 +252,45 @@ class SvfProcessor extends AudioWorkletProcessor {
 
                 let y1 = (g * (x - s2) + s1) * invDenomLin;
                 let y2 = s2 + g * y1;
-                for (let iter = 0; ; iter++) {
-                    const ud = y1 * invDh;
-                    const ivd = 1 / Math.sqrt(1 + ud * ud);
-                    const damp = twoR * y1 + DAMP_LIMIT * (y1 - dhOverD * ud * ivd);
-                    const dDamp = twoR + DAMP_LIMIT * (1 - ivd * ivd * ivd);
-                    const u1 = (x - damp - y2) * invH;
-                    const u2 = y1 * invH;
-                    const iv1 = 1 / Math.sqrt(1 + u1 * u1);
-                    const iv2 = 1 / Math.sqrt(1 + u2 * u2);
-                    const r1 = y1 - s1 - gHOverD * u1 * iv1;
-                    const r2 = y2 - s2 - gHOverD * u2 * iv2;
-                    const g1 = g * iv1 * iv1 * iv1;
-                    const g2 = g * iv2 * iv2 * iv2;
-                    const j11 = 1 + g1 * dDamp;
-                    const invDet = 1 / (j11 + g1 * g2);
-                    const dy1 = (-r1 + g1 * r2) * invDet;
-                    const dy2 = (-g2 * r1 - j11 * r2) * invDet;
-                    y1 += dy1;
-                    y2 += dy2;
-                    if (iter === 1 || drv * (Math.abs(dy1) + Math.abs(dy2)) <= NEWTON_TOLERANCE) break;
+
+                let ud = y1 * invDh;
+                let ivd = 1 / Math.sqrt(1 + ud * ud);
+                let damp = twoR * y1 + DAMP_LIMIT * (y1 - dhOverD * ud * ivd);
+                let dDamp = twoR + DAMP_LIMIT * (1 - ivd * ivd * ivd);
+                let u1 = (x - damp - y2) * invH;
+                let u2 = y1 * invH;
+                let iv1 = 1 / Math.sqrt(1 + u1 * u1);
+                let iv2 = 1 / Math.sqrt(1 + u2 * u2);
+                let r1 = y1 - s1 - gHOverD * u1 * iv1;
+                let r2 = y2 - s2 - gHOverD * u2 * iv2;
+                let g1 = g * iv1 * iv1 * iv1;
+                let g2 = g * iv2 * iv2 * iv2;
+                let j11 = 1 + g1 * dDamp;
+                let invDet = 1 / (j11 + g1 * g2);
+                const dy1 = (-r1 + g1 * r2) * invDet;
+                const dy2 = (-g2 * r1 - j11 * r2) * invDet;
+                y1 += dy1;
+                y2 += dy2;
+
+                if (drv * (Math.abs(dy1) + Math.abs(dy2)) > NEWTON_TOLERANCE) {
+                    ud = y1 * invDh;
+                    ivd = 1 / Math.sqrt(1 + ud * ud);
+                    damp = twoR * y1 + DAMP_LIMIT * (y1 - dhOverD * ud * ivd);
+                    dDamp = twoR + DAMP_LIMIT * (1 - ivd * ivd * ivd);
+                    u1 = (x - damp - y2) * invH;
+                    u2 = y1 * invH;
+                    iv1 = 1 / Math.sqrt(1 + u1 * u1);
+                    iv2 = 1 / Math.sqrt(1 + u2 * u2);
+                    r1 = y1 - s1 - gHOverD * u1 * iv1;
+                    r2 = y2 - s2 - gHOverD * u2 * iv2;
+                    g1 = g * iv1 * iv1 * iv1;
+                    g2 = g * iv2 * iv2 * iv2;
+                    j11 = 1 + g1 * dDamp;
+                    invDet = 1 / (j11 + g1 * g2);
+                    y1 += (-r1 + g1 * r2) * invDet;
+                    y2 += (-g2 * r1 - j11 * r2) * invDet;
                 }
+
                 s1 = 2 * y1 - s1;
                 s2 = 2 * y2 - s2;
 

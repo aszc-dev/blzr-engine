@@ -27,6 +27,7 @@ const DAMP_LIMIT = 0.5;
 const TAPER_DB = 40;
 const TAPER_END = 0.97;
 const SELF_OSC_DAMP = -0.04;
+const AT_END = Math.SQRT2 * Math.pow(10, -TAPER_DB * TAPER_END / 20);
 const NEWTON_TOLERANCE = 1e-4;
 const FLUSH = 1e-30;
 const CENTS_TO_NEPER = Math.LN2 / 1200;
@@ -64,8 +65,15 @@ function upsample(up, h, j) {
 
 function decimate(history, start) {
     let sum = 0;
-    for (let i = 0, j = start, k = start + FIR_TAPS - 1; i < FIR_TAPS / 2; i++, j++, k--) {
-        sum += FIR_HALF[i] * (history[j] + history[k]);
+    let j = start;
+    let k = start + FIR_TAPS - 1;
+    for (let i = 0; i < 32; i += 4) {
+        sum += FIR_HALF[i] * (history[j] + history[k])
+             + FIR_HALF[i + 1] * (history[j + 1] + history[k - 1])
+             + FIR_HALF[i + 2] * (history[j + 2] + history[k - 2])
+             + FIR_HALF[i + 3] * (history[j + 3] + history[k - 3]);
+        j += 4;
+        k -= 4;
     }
     return sum;
 }
@@ -77,43 +85,36 @@ function tanPade(x) {
 
 function dampingFromResonance(raw) {
     if (raw <= TAPER_END) return Math.SQRT2 * Math.pow(10, -TAPER_DB * raw / 20);
-    const atEnd = Math.SQRT2 * Math.pow(10, -TAPER_DB * TAPER_END / 20);
-    return atEnd + (SELF_OSC_DAMP - atEnd) * (raw - TAPER_END) / (1 - TAPER_END);
+    return AT_END + (SELF_OSC_DAMP - AT_END) * (raw - TAPER_END) / (1 - TAPER_END);
 }
 
-class Stage {
-    constructor() {
-        this.nyquistGuard = Math.min(20000, 0.45 * sampleRate);
-        this.piOverOsRate = Math.PI / (sampleRate * OVERSAMPLE);
+class StageTuning {
+    constructor(nyquistGuard, piOverOsRate) {
+        this.nyquistGuard = nyquistGuard;
+        this.piOverOsRate = piOverOsRate;
         this.lastFrequency = NaN;
         this.lastDetune = NaN;
         this.lastResonance = NaN;
         this.lastCutoff = NaN;
-        this.lastDrive = NaN;
         this.detuneRatio = 1;
         this.g = 0;
         this.twoR = Math.SQRT2;
         this.invDenomLin = 1;
-        this.drive = 1;
-        this.invH = 1 / HEADROOM;
-        this.hOverD = HEADROOM;
-        this.invDh = 1 / DAMP_HEADROOM;
-        this.dhOverD = DAMP_HEADROOM;
-        this.s1 = 0;
-        this.s2 = 0;
-        this.hp = 0;
-        this.lp = 0;
     }
 
-    updateCoefficients(frequency, detune, resonance) {
+    update(frequency, detune, resonance) {
+        let recomputeG = false;
         let moved = false;
         if (detune !== this.lastDetune) {
             this.lastDetune = detune;
             this.detuneRatio = Math.exp(detune * CENTS_TO_NEPER);
-            this.lastFrequency = NaN;
+            recomputeG = true;
         }
         if (frequency !== this.lastFrequency) {
             this.lastFrequency = frequency;
+            recomputeG = true;
+        }
+        if (recomputeG) {
             const cutoff = Math.min(this.nyquistGuard, Math.max(10, frequency * this.detuneRatio));
             if (cutoff !== this.lastCutoff) {
                 this.lastCutoff = cutoff;
@@ -126,62 +127,11 @@ class Stage {
             this.twoR = dampingFromResonance(Math.min(1, Math.max(0, resonance)));
             moved = true;
         }
-        if (moved) this.invDenomLin = 1 / (1 + this.g * (Math.max(0, this.twoR) + this.g));
-    }
-
-    updateDrive(drive) {
-        if (drive === this.lastDrive) return;
-        this.lastDrive = drive;
-        this.drive = drive;
-        this.invH = drive / HEADROOM;
-        this.hOverD = HEADROOM / drive;
-        this.invDh = drive / DAMP_HEADROOM;
-        this.dhOverD = DAMP_HEADROOM / drive;
-    }
-
-    step(x) {
-        const g = this.g;
-        const twoR = this.twoR;
-        const s1 = this.s1;
-        const s2 = this.s2;
-        const drive = this.drive;
-        const invH = this.invH;
-        const invDh = this.invDh;
-        const dhOverD = this.dhOverD;
-        const gHOverD = g * this.hOverD;
-
-        let y1 = (g * (x - s2) + s1) * this.invDenomLin;
-        let y2 = s2 + g * y1;
-        for (let iter = 0; ; iter++) {
-            const ud = y1 * invDh;
-            const ivd = 1 / Math.sqrt(1 + ud * ud);
-            const damp = twoR * y1 + DAMP_LIMIT * (y1 - dhOverD * ud * ivd);
-            const dDamp = twoR + DAMP_LIMIT * (1 - ivd * ivd * ivd);
-            const u1 = (x - damp - y2) * invH;
-            const u2 = y1 * invH;
-            const iv1 = 1 / Math.sqrt(1 + u1 * u1);
-            const iv2 = 1 / Math.sqrt(1 + u2 * u2);
-            const r1 = y1 - s1 - gHOverD * u1 * iv1;
-            const r2 = y2 - s2 - gHOverD * u2 * iv2;
-            const g1 = g * iv1 * iv1 * iv1;
-            const g2 = g * iv2 * iv2 * iv2;
-            const j11 = 1 + g1 * dDamp;
-            const invDet = 1 / (j11 + g1 * g2);
-            const dy1 = (-r1 + g1 * r2) * invDet;
-            const dy2 = (-g2 * r1 - j11 * r2) * invDet;
-            y1 += dy1;
-            y2 += dy2;
-            if (iter === 1 || drive * (Math.abs(dy1) + Math.abs(dy2)) <= NEWTON_TOLERANCE) break;
+        if (moved) {
+            this.invDenomLin = 1 / (1 + this.g * (Math.max(0, this.twoR) + this.g));
+            return true;
         }
-        this.s1 = 2 * y1 - s1;
-        this.s2 = 2 * y2 - s2;
-        this.lp = y2;
-        this.hp = x - twoR * y1 - y2;
-    }
-
-    flush() {
-        if (Math.abs(this.s1) < FLUSH) this.s1 = 0;
-        if (Math.abs(this.s2) < FLUSH) this.s2 = 0;
+        return false;
     }
 }
 
@@ -201,13 +151,36 @@ class SvfHpLpProcessor extends AudioWorkletProcessor {
     constructor() {
         super();
         this.stopped = false;
-        this.highpass = new Stage();
-        this.lowpass = new Stage();
+        const nyquistGuard = Math.min(20000, 0.45 * sampleRate);
+        const piOverOsRate = Math.PI / (sampleRate * OVERSAMPLE);
+        this.hpTuning = new StageTuning(nyquistGuard, piOverOsRate);
+        this.lpTuning = new StageTuning(nyquistGuard, piOverOsRate);
+        this.lastDrive = NaN;
+        this.drive = 1;
+        this.invH = 1 / HEADROOM;
+        this.hOverD = HEADROOM;
+        this.invDh = 1 / DAMP_HEADROOM;
+        this.dhOverD = DAMP_HEADROOM;
+        this.hs1 = 0;
+        this.hs2 = 0;
+        this.ls1 = 0;
+        this.ls2 = 0;
         this.inHistory = new Float64Array(2 * UP_TAPS);
         this.inPos = 0;
         this.downHistory = new Float64Array(2 * FIR_TAPS);
         this.historyPos = 0;
         this.port.onmessage = (e) => { if (e.data && e.data.stop) this.stopped = true; };
+    }
+
+    updateDrive(drive) {
+        if (drive === this.lastDrive) return false;
+        this.lastDrive = drive;
+        this.drive = drive;
+        this.invH = drive / HEADROOM;
+        this.hOverD = HEADROOM / drive;
+        this.invDh = drive / DAMP_HEADROOM;
+        this.dhOverD = DAMP_HEADROOM / drive;
+        return true;
     }
 
     process(inputs, outputs, parameters) {
@@ -226,27 +199,62 @@ class SvfHpLpProcessor extends AudioWorkletProcessor {
         const driveStep = drive.length > 1 ? 1 : 0;
         const hpMoves = (hpfStep | hpdStep | hprStep) !== 0;
         const lpMoves = (lpfStep | lpdStep | lprStep) !== 0;
-        const hpStage = this.highpass;
-        const lpStage = this.lowpass;
+        const hpTuning = this.hpTuning;
+        const lpTuning = this.lpTuning;
         const hist = this.inHistory;
         const down = this.downHistory;
         let inPos = this.inPos;
         let historyPos = this.historyPos;
+        let hs1 = this.hs1;
+        let hs2 = this.hs2;
+        let ls1 = this.ls1;
+        let ls2 = this.ls2;
 
-        hpStage.updateCoefficients(hpFrequency[0], hpDetune[0], hpResonance[0]);
-        lpStage.updateCoefficients(lpFrequency[0], lpDetune[0], lpResonance[0]);
-        hpStage.updateDrive(drive[0]);
-        lpStage.updateDrive(drive[0]);
+        hpTuning.update(hpFrequency[0], hpDetune[0], hpResonance[0]);
+        lpTuning.update(lpFrequency[0], lpDetune[0], lpResonance[0]);
+        this.updateDrive(drive[0]);
+
+        let hpG = hpTuning.g;
+        let hpTwoR = hpTuning.twoR;
+        let hpInvDenom = hpTuning.invDenomLin;
+        let lpG = lpTuning.g;
+        let lpTwoR = lpTuning.twoR;
+        let lpInvDenom = lpTuning.invDenomLin;
+        let drv = this.drive;
+        let invH = this.invH;
+        let invDh = this.invDh;
+        let dhOverD = this.dhOverD;
+        let hpGHOverD = hpG * this.hOverD;
+        let lpGHOverD = lpG * this.hOverD;
 
         for (let i = 0; i < n; i++) {
             if (i > 0) {
-                if (hpMoves) hpStage.updateCoefficients(hpFrequency[i * hpfStep], hpDetune[i * hpdStep], hpResonance[i * hprStep]);
-                if (lpMoves) lpStage.updateCoefficients(lpFrequency[i * lpfStep], lpDetune[i * lpdStep], lpResonance[i * lprStep]);
-                if (driveStep) {
-                    hpStage.updateDrive(drive[i]);
-                    lpStage.updateDrive(drive[i]);
+                let hpDirty = false;
+                let lpDirty = false;
+                if (hpMoves && hpTuning.update(hpFrequency[i * hpfStep], hpDetune[i * hpdStep], hpResonance[i * hprStep])) {
+                    hpG = hpTuning.g;
+                    hpTwoR = hpTuning.twoR;
+                    hpInvDenom = hpTuning.invDenomLin;
+                    hpDirty = true;
                 }
+                if (lpMoves && lpTuning.update(lpFrequency[i * lpfStep], lpDetune[i * lpdStep], lpResonance[i * lprStep])) {
+                    lpG = lpTuning.g;
+                    lpTwoR = lpTuning.twoR;
+                    lpInvDenom = lpTuning.invDenomLin;
+                    lpDirty = true;
+                }
+                if (driveStep && this.updateDrive(drive[i])) {
+                    drv = this.drive;
+                    invH = this.invH;
+                    invDh = this.invDh;
+                    dhOverD = this.dhOverD;
+                    hpDirty = true;
+                    lpDirty = true;
+                }
+                if (hpDirty) hpGHOverD = hpG * this.hOverD;
+                if (lpDirty) lpGHOverD = lpG * this.hOverD;
             }
+
             inPos = inPos === UP_TAPS - 1 ? 0 : inPos + 1;
             hist[inPos] = hist[inPos + UP_TAPS] = input ? input[i] : 0;
             const j = inPos + UP_TAPS;
@@ -256,9 +264,91 @@ class SvfHpLpProcessor extends AudioWorkletProcessor {
                     : p === 1 ? upsample(UP1, hist, j)
                     : p === 2 ? upsample(UP2, hist, j)
                     : upsample(UP3, hist, j);
-                hpStage.step(x);
-                lpStage.step(hpStage.hp);
-                down[historyPos] = down[historyPos + FIR_TAPS] = lpStage.lp;
+
+                let y1 = (hpG * (x - hs2) + hs1) * hpInvDenom;
+                let y2 = hs2 + hpG * y1;
+                let ud = y1 * invDh;
+                let ivd = 1 / Math.sqrt(1 + ud * ud);
+                let damp = hpTwoR * y1 + DAMP_LIMIT * (y1 - dhOverD * ud * ivd);
+                let dDamp = hpTwoR + DAMP_LIMIT * (1 - ivd * ivd * ivd);
+                let u1 = (x - damp - y2) * invH;
+                let u2 = y1 * invH;
+                let iv1 = 1 / Math.sqrt(1 + u1 * u1);
+                let iv2 = 1 / Math.sqrt(1 + u2 * u2);
+                let r1 = y1 - hs1 - hpGHOverD * u1 * iv1;
+                let r2 = y2 - hs2 - hpGHOverD * u2 * iv2;
+                let g1 = hpG * iv1 * iv1 * iv1;
+                let g2 = hpG * iv2 * iv2 * iv2;
+                let j11 = 1 + g1 * dDamp;
+                let invDet = 1 / (j11 + g1 * g2);
+                let dy1 = (-r1 + g1 * r2) * invDet;
+                let dy2 = (-g2 * r1 - j11 * r2) * invDet;
+                y1 += dy1;
+                y2 += dy2;
+                if (drv * (Math.abs(dy1) + Math.abs(dy2)) > NEWTON_TOLERANCE) {
+                    ud = y1 * invDh;
+                    ivd = 1 / Math.sqrt(1 + ud * ud);
+                    damp = hpTwoR * y1 + DAMP_LIMIT * (y1 - dhOverD * ud * ivd);
+                    dDamp = hpTwoR + DAMP_LIMIT * (1 - ivd * ivd * ivd);
+                    u1 = (x - damp - y2) * invH;
+                    u2 = y1 * invH;
+                    iv1 = 1 / Math.sqrt(1 + u1 * u1);
+                    iv2 = 1 / Math.sqrt(1 + u2 * u2);
+                    r1 = y1 - hs1 - hpGHOverD * u1 * iv1;
+                    r2 = y2 - hs2 - hpGHOverD * u2 * iv2;
+                    g1 = hpG * iv1 * iv1 * iv1;
+                    g2 = hpG * iv2 * iv2 * iv2;
+                    j11 = 1 + g1 * dDamp;
+                    invDet = 1 / (j11 + g1 * g2);
+                    y1 += (-r1 + g1 * r2) * invDet;
+                    y2 += (-g2 * r1 - j11 * r2) * invDet;
+                }
+                hs1 = 2 * y1 - hs1;
+                hs2 = 2 * y2 - hs2;
+                const xLp = x - hpTwoR * y1 - y2;
+
+                y1 = (lpG * (xLp - ls2) + ls1) * lpInvDenom;
+                y2 = ls2 + lpG * y1;
+                ud = y1 * invDh;
+                ivd = 1 / Math.sqrt(1 + ud * ud);
+                damp = lpTwoR * y1 + DAMP_LIMIT * (y1 - dhOverD * ud * ivd);
+                dDamp = lpTwoR + DAMP_LIMIT * (1 - ivd * ivd * ivd);
+                u1 = (xLp - damp - y2) * invH;
+                u2 = y1 * invH;
+                iv1 = 1 / Math.sqrt(1 + u1 * u1);
+                iv2 = 1 / Math.sqrt(1 + u2 * u2);
+                r1 = y1 - ls1 - lpGHOverD * u1 * iv1;
+                r2 = y2 - ls2 - lpGHOverD * u2 * iv2;
+                g1 = lpG * iv1 * iv1 * iv1;
+                g2 = lpG * iv2 * iv2 * iv2;
+                j11 = 1 + g1 * dDamp;
+                invDet = 1 / (j11 + g1 * g2);
+                dy1 = (-r1 + g1 * r2) * invDet;
+                dy2 = (-g2 * r1 - j11 * r2) * invDet;
+                y1 += dy1;
+                y2 += dy2;
+                if (drv * (Math.abs(dy1) + Math.abs(dy2)) > NEWTON_TOLERANCE) {
+                    ud = y1 * invDh;
+                    ivd = 1 / Math.sqrt(1 + ud * ud);
+                    damp = lpTwoR * y1 + DAMP_LIMIT * (y1 - dhOverD * ud * ivd);
+                    dDamp = lpTwoR + DAMP_LIMIT * (1 - ivd * ivd * ivd);
+                    u1 = (xLp - damp - y2) * invH;
+                    u2 = y1 * invH;
+                    iv1 = 1 / Math.sqrt(1 + u1 * u1);
+                    iv2 = 1 / Math.sqrt(1 + u2 * u2);
+                    r1 = y1 - ls1 - lpGHOverD * u1 * iv1;
+                    r2 = y2 - ls2 - lpGHOverD * u2 * iv2;
+                    g1 = lpG * iv1 * iv1 * iv1;
+                    g2 = lpG * iv2 * iv2 * iv2;
+                    j11 = 1 + g1 * dDamp;
+                    invDet = 1 / (j11 + g1 * g2);
+                    y1 += (-r1 + g1 * r2) * invDet;
+                    y2 += (-g2 * r1 - j11 * r2) * invDet;
+                }
+                ls1 = 2 * y1 - ls1;
+                ls2 = 2 * y2 - ls2;
+
+                down[historyPos] = down[historyPos + FIR_TAPS] = y2;
                 historyPos = historyPos === FIR_TAPS - 1 ? 0 : historyPos + 1;
             }
 
@@ -267,8 +357,10 @@ class SvfHpLpProcessor extends AudioWorkletProcessor {
 
         this.inPos = inPos;
         this.historyPos = historyPos;
-        hpStage.flush();
-        lpStage.flush();
+        this.hs1 = Math.abs(hs1) < FLUSH ? 0 : hs1;
+        this.hs2 = Math.abs(hs2) < FLUSH ? 0 : hs2;
+        this.ls1 = Math.abs(ls1) < FLUSH ? 0 : ls1;
+        this.ls2 = Math.abs(ls2) < FLUSH ? 0 : ls2;
         return true;
     }
 }
