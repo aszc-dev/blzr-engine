@@ -188,3 +188,18 @@
     (testing (str wave ", master " master ", slave " slave)
       (is (<= (alias-db (out wave) master sr)
               (- (oracle/synced-alias-db wave master slave sr) 12))))))
+
+(defn- render-with-active-outputs [mask frames params]
+  (zipmap waves
+          (map first
+               (h/render (processor 48000) {:frames frames :inputs [nil nil] :params params
+                                            :messages [{:activeOutputs mask}]
+                                            :output-channels [1 1 1 1 1]}))))
+
+(deftest unlistened-waves-are-skipped-without-changing-the-others
+  (let [params {:frequency 440 :pw 0.3}
+        full (render 48000 4096 params)
+        saw-only (render-with-active-outputs 1 4096 params)]
+    (is (= (vec (:saw full)) (vec (:saw saw-only))))
+    (is (every? zero? (:sine saw-only)))
+    (is (every? zero? (:pulse saw-only)))))

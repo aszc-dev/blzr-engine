@@ -1,7 +1,7 @@
 // Renders each worklet in plain Node and prints its cost as a percentage of
 // real time. Usage: node scripts/bench-worklets.mjs [seconds] [name-filter]
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -34,6 +34,7 @@ const sine = (frequency, amplitude) => {
 const audio = sine(220, 0.5);
 const control = sine(3, 1);
 const gate = Float32Array.from(control, (v) => (v > 0 ? 1 : 0));
+const grainSource = Float32Array.from({ length: SAMPLE_RATE }, (_, i) => Math.sin(i * 0.05) * 0.5);
 
 const cases = [
     { label: "vco (5 outs)", file: "vco-processor.js", outputs: [1, 1, 1, 1, 1], inputs: [null, null] },
@@ -50,7 +51,7 @@ const cases = [
     { label: "noise white", file: "noise-processor.js", outputs: [1], inputs: [], options: { type: "white" } },
     { label: "noise pink", file: "noise-processor.js", outputs: [1], inputs: [], options: { type: "pink" } },
     { label: "noise brown", file: "noise-processor.js", outputs: [1], inputs: [], options: { type: "brown" } },
-    { label: "granular", file: "granular-processor.js", outputs: [2], inputs: [], options: {} },
+    { label: "granular", file: "granular-processor.js", outputs: [2], inputs: [], messages: [{ type: "sample", data: grainSource, frames: grainSource.length }], params: { density: 100, panSpray: 0.5, scanSpray: 0.3 } },
     { label: "slew", file: "slew-processor.js", outputs: [1], inputs: [control] },
     { label: "env-follow", file: "env-follow-processor.js", outputs: [1], inputs: [audio] },
     { label: "comparator", file: "comparator-processor.js", outputs: [1, 1], inputs: [control] },
@@ -85,6 +86,7 @@ function run({ file, outputs, inputs, options, messages = [], params = {} }) {
 
 for (const c of cases) {
     if (filter && !c.label.includes(filter)) continue;
+    if (!existsSync(join(dir, c.file))) continue;
     run(c);
     const samples = Array.from({ length: 5 }, () => run(c));
     console.log(`${c.label.padEnd(30)} ${Math.min(...samples).toFixed(3).padStart(8)} % RT`);

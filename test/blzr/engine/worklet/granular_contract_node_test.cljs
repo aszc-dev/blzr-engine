@@ -68,3 +68,16 @@
                     width (- 1 (correlation left right sr))]]
         (is (<= (js/Math.abs (- width (* pan-spray full-width))) 0.02)
             (str "pan spray " pan-spray ": width " (.toFixed width 3)))))))
+
+(deftest a-mono-output-holds-the-grains-instead-of-their-right-channel
+  (let [sample (h/signal {:kind :noise :seed 7} 48000)
+        render (fn [channels]
+                 (first (h/render processor {:frames 24000 :inputs [] :output-channels [channels]
+                                             :params {:density 50}
+                                             :options {:seed 5}
+                                             :messages [{:type "sample" :data sample :frames 48000}
+                                                        {:type "envelope" :table (envelope/tukey-envelope {})}]})))
+        [mono] (render 1)
+        [left right] (render 2)]
+    (is (= (vec mono) (vec left)))
+    (is (= (vec left) (vec right)))))
