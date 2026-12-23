@@ -36,23 +36,49 @@
                 x))))
     curve))
 
-(defn generate-impulse-response [ctx ir-type]
-  (let [[duration decay-rate] (case ir-type
-                                "hall"   [3.0 2.0]
-                                "room"   [1.0 1.5]
-                                "plate"  [2.0 3.0]
-                                "spring" [0.5 5.0]
-                                [1.0 2.0])
-        sample-rate (.-sampleRate ctx)
-        length (int (* duration sample-rate))
-        buffer (.createBuffer ctx 2 length sample-rate)]
-    (doseq [ch [0 1]]
-      (let [data (.getChannelData buffer ch)]
-        (dotimes [i length]
-          (let [t (/ i sample-rate)]
-            (aset data i (* (dec (* 2 (js/Math.random)))
-                            (js/Math.exp (- (* decay-rate (/ t duration))))))))))
-    buffer))
+(defn mulberry32 [seed]
+  (let [state (volatile! (bit-or seed 0))]
+    (fn []
+      (let [s (vswap! state #(bit-or (+ % 0x6D2B79F5) 0))
+            t (js/Math.imul (bit-xor s (unsigned-bit-shift-right s 15)) (bit-or s 1))
+            t (bit-xor t (+ t (js/Math.imul (bit-xor t (unsigned-bit-shift-right t 7)) (bit-or t 61))))]
+        (/ (unsigned-bit-shift-right (bit-xor t (unsigned-bit-shift-right t 14)) 0)
+           4294967296)))))
+
+(defn- impulse-response-shape [ir-type]
+  (case ir-type
+    "hall"   {:duration 3.0 :decay-rate 2.0 :seed 1}
+    "room"   {:duration 1.0 :decay-rate 1.5 :seed 2}
+    "plate"  {:duration 2.0 :decay-rate 3.0 :seed 3}
+    "spring" {:duration 0.5 :decay-rate 5.0 :seed 4}
+    {:duration 1.0 :decay-rate 2.0 :seed 5}))
+
+(defn impulse-response-channels
+  ([ir-type sample-rate]
+   (impulse-response-channels ir-type sample-rate (:seed (impulse-response-shape ir-type))))
+  ([ir-type sample-rate seed]
+   (let [{:keys [duration decay-rate]} (impulse-response-shape ir-type)
+         length (int (* duration sample-rate))
+         random (mulberry32 seed)
+         decaying-noise (fn []
+                          (let [data (js/Float32Array. length)]
+                            (dotimes [i length]
+                              (let [t (/ i sample-rate)]
+                                (aset data i (* (dec (* 2 (random)))
+                                                (js/Math.exp (- (* decay-rate (/ t duration))))))))
+                            data))]
+     [(decaying-noise) (decaying-noise)])))
+
+(defn generate-impulse-response
+  ([ctx ir-type]
+   (generate-impulse-response ctx ir-type (:seed (impulse-response-shape ir-type))))
+  ([ctx ir-type seed]
+   (let [sample-rate (.-sampleRate ctx)
+         channels (impulse-response-channels ir-type sample-rate seed)
+         buffer (.createBuffer ctx 2 (.-length (first channels)) sample-rate)]
+     (doseq [[ch data] (map-indexed vector channels)]
+       (.copyToChannel buffer data ch))
+     buffer)))
 
 (defn make-glottal-wave
   "Create a PeriodicWave with 1/n^2 harmonic amplitudes (-12 dB/oct glottal rolloff)."
@@ -129,6 +155,14 @@
                                 el)
     :else v))
 
+(defn audio-constraints [v]
+  (let [constraints #js {:echoCancellation false
+                         :noiseSuppression false
+                         :autoGainControl false}]
+    (when (and (string? v) (seq v) (not= v "default"))
+      (set! (.-deviceId constraints) #js {:exact v}))
+    constraints))
+
 (defn resolve-media-stream
   "Resolves a `:mediaStream` value (nil, \"default\", a deviceId string, or an
    existing MediaStream) to a Promise of a MediaStream."
@@ -138,12 +172,8 @@
     (js/Promise.resolve v)
 
     (and (exists? js/navigator) (.-mediaDevices js/navigator))
-    (let [constraints #js {:echoCancellation false
-                           :noiseSuppression false
-                           :autoGainControl false}]
-      (when (and (string? v) (seq v) (not= v "default"))
-        (set! (.-deviceId constraints) #js {:exact v}))
-      (.getUserMedia (.-mediaDevices js/navigator) #js {:audio constraints}))
+    (.getUserMedia (.-mediaDevices js/navigator)
+                   #js {:audio (audio-constraints v)})
 
     :else
     (js/Promise.reject (js/Error. "MediaDevices API not available"))))

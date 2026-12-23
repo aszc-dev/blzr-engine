@@ -179,3 +179,27 @@
              (fn [buf]
                (is (close-f32? 0.75 (aget (.getChannelData buf 0) 64)))
                (done))))))
+
+(def ^:private voice-processing-off
+  {:echoCancellation false :noiseSuppression false :autoGainControl false})
+
+(deftest audio-constraints-switch-voice-processing-off
+  (doseq [[v expected] [[nil voice-processing-off]
+                        ["" voice-processing-off]
+                        ["default" voice-processing-off]
+                        ["mic-1" (assoc voice-processing-off :deviceId {:exact "mic-1"})]]]
+    (is (= expected (js->clj (wa/audio-constraints v) :keywordize-keys true))
+        (pr-str v))))
+
+(defn- channel [buffer ch] (vec (.getChannelData buffer ch)))
+
+(deftest impulse-responses-repeat-bit-for-bit
+  (let [ctx (js/OfflineAudioContext. 2 128 48000)]
+    (doseq [ir-type ["hall" "room" "plate" "spring" "other"]
+            :let [a (wa/generate-impulse-response ctx ir-type)
+                  b (wa/generate-impulse-response ctx ir-type)]]
+      (is (= (channel a 0) (channel b 0)) ir-type)
+      (is (= (channel a 1) (channel b 1)) ir-type)
+      (is (not= (channel a 0) (channel a 1)) "channels differ"))
+    (is (not= (channel (wa/generate-impulse-response ctx "room" 1) 0)
+              (channel (wa/generate-impulse-response ctx "room" 2) 0)))))

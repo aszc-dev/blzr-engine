@@ -261,6 +261,7 @@
         (= type :in)
         (let [gain (.createGain ctx)]
           (set! (.. gain -gain -value) 1.0)
+          (set! (.-channelInterpretation gain) "discrete")
           (.set nodes id gain)
           (if defer-stream?
             (log/info :audio {:msg "Created Audio Input Node (deferred until user gesture)" :id id})
