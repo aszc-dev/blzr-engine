@@ -1,6 +1,13 @@
+/**
+ * Product of input A and the audio-rate parameter `b`, which defaults to 1 so
+ * an unconnected B passes A through. With input A unconnected the output is
+ * silent.
+ *
+ * Input 0: A. Output 0: A * b.
+ * Messages: { stop: true } ends the processor.
+ */
 class MulProcessor extends AudioWorkletProcessor {
     static get parameterDescriptors() {
-        // 1, not 0: an unconnected B input passes A through instead of muting it.
         return [{ name: "b", defaultValue: 1 }];
     }
 
@@ -14,28 +21,27 @@ class MulProcessor extends AudioWorkletProcessor {
         if (this.stopped) return false;
         const output = outputs[0];
         const inputA = inputs[0];
-        const paramB = parameters.b;
+        if (!inputA || inputA.length === 0) return true;
+        const b = parameters.b;
+        const bStatic = b.length === 1;
+        const bFirst = b[0];
 
         const channelCount = Math.min(inputA.length, output.length);
-
         for (let channel = 0; channel < channelCount; ++channel) {
             const inputChannel = inputA[channel];
             const outputChannel = output[channel];
-
-            const bValues = paramB.length > 1 ? paramB : null;
-            const bStatic = paramB.length === 1 ? paramB[0] : 0;
-
-            if (bValues) {
-                for (let i = 0; i < outputChannel.length; ++i) {
-                    outputChannel[i] = inputChannel[i] * bValues[i];
-                }
+            if (!bStatic) {
+                for (let i = 0; i < outputChannel.length; ++i) outputChannel[i] = inputChannel[i] * b[i];
+            } else if (bFirst === 0) {
+                outputChannel.fill(0);
+            } else if (bFirst === 1) {
+                outputChannel.set(inputChannel);
             } else {
-                for (let i = 0; i < outputChannel.length; ++i) {
-                    outputChannel[i] = inputChannel[i] * bStatic;
-                }
+                for (let i = 0; i < outputChannel.length; ++i) outputChannel[i] = inputChannel[i] * bFirst;
             }
         }
         return true;
     }
 }
+
 registerProcessor("mul-processor", MulProcessor);

@@ -1,8 +1,15 @@
-// Comparator with hysteresis. The gate output goes to 1 when the input rises
-// above threshold + hysteresis / 2 and back to 0 when it falls below
-// threshold - hysteresis / 2. The trigger output is 1 for `length` ms from
-// each rising edge of the gate; a new edge restarts it.
-class Comparator extends AudioWorkletProcessor {
+/**
+ * Comparator with hysteresis. The gate goes to 1 when the input rises above
+ * threshold + hysteresis / 2 and back to 0 when it falls below
+ * threshold - hysteresis / 2. The trigger is 1 for `length` ms from each
+ * rising edge of the gate; a new edge restarts it. An unconnected input reads
+ * as silence.
+ *
+ * Input 0: signal. Output 0: gate. Output 1: trigger.
+ * Parameters: threshold and hysteresis (a-rate), length in ms (k-rate).
+ * Messages: { stop: true } ends the processor.
+ */
+class ComparatorProcessor extends AudioWorkletProcessor {
     static get parameterDescriptors() {
         return [
             { name: "threshold", defaultValue: 0.5, automationRate: "a-rate" },
@@ -17,32 +24,42 @@ class Comparator extends AudioWorkletProcessor {
         this.port.onmessage = (e) => { if (e.data && e.data.stop) this.stopped = true; };
         this.high = false;
         this.remaining = 0;
+        this.msToFrames = sampleRate / 1000;
     }
 
     process(inputs, outputs, parameters) {
         if (this.stopped) return false;
-        const x = inputs[0] && inputs[0][0];
-        const gate = outputs[0][0];
-        const trig = outputs[1][0];
-        const thr = parameters.threshold;
-        const hys = parameters.hysteresis;
-        const trigFrames = Math.max(1, Math.round(parameters.length[0] * sampleRate / 1000));
+        const input = inputs[0]?.[0];
+        const gate = outputs[0]?.[0];
+        const trig = outputs[1]?.[0];
+        if (!gate) return true;
+        const threshold = parameters.threshold;
+        const hysteresis = parameters.hysteresis;
+        const thresholdStep = threshold.length > 1 ? 1 : 0;
+        const hysteresisStep = hysteresis.length > 1 ? 1 : 0;
+        const trigFrames = Math.max(1, Math.round(parameters.length[0] * this.msToFrames));
+        let high = this.high;
+        let remaining = this.remaining;
+
         for (let i = 0; i < gate.length; i++) {
-            const v = x ? x[i] : 0;
-            const half = 0.5 * hys[hys.length > 1 ? i : 0];
-            const t = thr[thr.length > 1 ? i : 0];
-            if (!this.high && v > t + half) {
-                this.high = true;
-                this.remaining = trigFrames;
-            } else if (this.high && v < t - half) {
-                this.high = false;
+            const v = input ? input[i] : 0;
+            const half = 0.5 * hysteresis[i * hysteresisStep];
+            const t = threshold[i * thresholdStep];
+            if (!high && v > t + half) {
+                high = true;
+                remaining = trigFrames;
+            } else if (high && v < t - half) {
+                high = false;
             }
-            gate[i] = this.high ? 1 : 0;
-            trig[i] = this.remaining > 0 ? 1 : 0;
-            if (this.remaining > 0) this.remaining--;
+            gate[i] = high ? 1 : 0;
+            if (trig) trig[i] = remaining > 0 ? 1 : 0;
+            if (remaining > 0) remaining--;
         }
+
+        this.high = high;
+        this.remaining = remaining;
         return true;
     }
 }
 
-registerProcessor("comparator-processor", Comparator);
+registerProcessor("comparator-processor", ComparatorProcessor);

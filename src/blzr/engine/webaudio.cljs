@@ -138,10 +138,12 @@
     (js/Promise.resolve v)
 
     (and (exists? js/navigator) (.-mediaDevices js/navigator))
-    (let [audio-constraint (if (and (string? v) (seq v) (not= v "default"))
-                             #js {:deviceId #js {:exact v}}
-                             true)]
-      (.getUserMedia (.-mediaDevices js/navigator) #js {:audio audio-constraint}))
+    (let [constraints #js {:echoCancellation false
+                           :noiseSuppression false
+                           :autoGainControl false}]
+      (when (and (string? v) (seq v) (not= v "default"))
+        (set! (.-deviceId constraints) #js {:exact v}))
+      (.getUserMedia (.-mediaDevices js/navigator) #js {:audio constraints}))
 
     :else
     (js/Promise.reject (js/Error. "MediaDevices API not available"))))
