@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
-const dir = join(dirname(fileURLToPath(import.meta.url)), "../resources/blzr/engine/worklets");
+const dir = process.env.WORKLET_DIR ?? join(dirname(fileURLToPath(import.meta.url)), "../resources/blzr/engine/worklets");
 const SAMPLE_RATE = 48000;
 const QUANTUM = 128;
 const seconds = Number(process.argv[2] ?? 4);
@@ -41,6 +41,7 @@ const cases = [
     { label: "svf (lp)", file: "svf-processor.js", outputs: [1, 1, 1, 1], inputs: [audio], messages: [{ activeOutputs: 1 }] },
     { label: "svf (lp, drive 8, res .8)", file: "svf-processor.js", outputs: [1, 1, 1, 1], inputs: [audio], messages: [{ activeOutputs: 1 }], params: { drive: 8, resonance: 0.8 } },
     { label: "svf (all)", file: "svf-processor.js", outputs: [1, 1, 1, 1], inputs: [audio] },
+    { label: "svf-hplp", file: "svf-hplp-processor.js", outputs: [1], inputs: [audio], params: { hpFrequency: 100, lpFrequency: 800 } },
     { label: "ladder diode", file: "ladder-processor.js", outputs: [1], inputs: [audio], options: { mode: "diode" } },
     { label: "ladder ota", file: "ladder-processor.js", outputs: [1], inputs: [audio], options: { mode: "ota" } },
     { label: "ladder transistor", file: "ladder-processor.js", outputs: [1], inputs: [audio], options: { mode: "transistor" } },
@@ -73,17 +74,18 @@ function run({ file, outputs, inputs, options, messages = [], params = {} }) {
     const outBuffers = outputs.map((c) => Array.from({ length: c }, () => new Float32Array(QUANTUM)));
     const frames = SAMPLE_RATE * seconds;
     const inputViews = (start) => inputs.map((ch) => (ch ? [ch.subarray(start, start + QUANTUM)] : []));
-    const t0 = process.hrtime.bigint();
+    const t0 = process.cpuUsage();
     for (let start = 0; start < frames; start += QUANTUM) {
         proc.process(inputViews(start), outBuffers, parameters);
     }
-    const elapsed = Number(process.hrtime.bigint() - t0) / 1e9;
+    const used = process.cpuUsage(t0);
+    const elapsed = (used.user + used.system) / 1e6;
     return (100 * elapsed) / seconds;
 }
 
 for (const c of cases) {
     if (filter && !c.label.includes(filter)) continue;
     run(c);
-    const samples = [run(c), run(c), run(c)];
+    const samples = Array.from({ length: 5 }, () => run(c));
     console.log(`${c.label.padEnd(30)} ${Math.min(...samples).toFixed(3).padStart(8)} % RT`);
 }
