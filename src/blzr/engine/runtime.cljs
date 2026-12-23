@@ -960,12 +960,15 @@
     (some-> (.suspend ctx) (.catch (fn [_])))))
 
 (defn panic!
-  [{:keys [ctx] :as rt}]
+  "Stops and disconnects every node except the master bus, tears down the aux
+   nodes (streams, media elements, constant sources) and suspends the context.
+   Worklets are told to stop, so none stays queued on the audio thread."
+  [{:keys [aux-nodes] :as rt}]
   (.forEach (:nodes rt) (fn [node _id]
                           (when-not (master-bus-node? rt node)
-                            (try
-                              (when (exists? (.-disconnect node)) (.disconnect node))
-                              (catch js/Error _)))))
+                            (stop-and-disconnect! node))))
+  (.forEach aux-nodes (fn [aux _id] (teardown-aux! aux)))
+  (.clear aux-nodes)
   (suspend! rt))
 
 ;; ---- tap access --------------------------------------------------------
