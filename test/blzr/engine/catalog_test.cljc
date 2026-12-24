@@ -6,7 +6,8 @@
 (deftest catalog-covers-every-engine-node-and-spec-era-additions
   (let [expected #{:osc :const :noise :sampler :in :media
                    :flt :amp :dly :dist :reverb :comp :panner :pan3d :iir
-                   :mul :add :env :granular :ladder :svf :svf-hplp :korg35 :hold :slew :cmp :vco :split :merge :scope
+                   :lfo :fm-op :supersaw :comb :wavefold
+                   :mul :add :env :granular :ladder :svf :svf-hplp :korg35 :hold :slew :cmp :vco :adsr :mux :split :merge :scope
                    :midi :midi-cc :clock :out :stream-out}]
     (is (= expected (set (keys catalog/nodes))))))
 
@@ -54,7 +55,7 @@
             :options ["hall" "room" "plate" "spring"]}
            reverb-ir))
     (is (= {:label "Curve" :type :enum :default "soft"
-            :options ["soft" "hard" "fuzz" "clean"]}
+            :options ["soft" "hard" "fuzz" "clean" "soft-limit"]}
            dist-curve))))
 
 (deftest no-shipped-node-leaves-unbounded-ui-range
@@ -187,9 +188,13 @@
             {:id :gate :label "Gate" :event-kind :gate}
             {:id :velocity :label "Velocity"}
             {:id :pitch-bend :label "Bend"}
-            {:id :aftertouch :label "Aftertouch"}]
+            {:id :aftertouch :label "Aftertouch"}
+            {:id :voct :label "V/Oct"}
+            {:id :trig :label "Trig"}
+            {:id :mod-wheel :label "Mod Wheel"}]
            midi-out))
-    (is (= (mapv #(+ offset %) (range 5)) (mapv :row midi-rh)))
+    (is (= (mapv #(+ offset %) (range 8)) (mapv :row midi-rh)))
+    (is (every? #(< (:y %) (catalog/node-height midi)) midi-rh) "every output sits on the node")
     (is (= (mapv :id midi-out) (mapv :id midi-rh))))
   (let [cc (catalog/node :midi-cc)]
     (is (= [{:id :value :label "Mod Wheel"}] (catalog/output-rows cc {})))
@@ -197,6 +202,10 @@
     (is (= [{:id :value :label "CC 20"}] (catalog/output-rows cc {:cc 20})))
     (is (= [(count (catalog/face cc))]
            (mapv :row (filterv #(= :right (:side %)) (catalog/geometry cc {:cc 74})))))))
+
+(deftest decibel-resonance-and-sub-millisecond-triggers-are-in-range
+  (is (= -24 (get-in catalog/nodes [:flt :params :Q :min])))
+  (is (= 0 (get-in catalog/nodes [:cmp :params :length :min]))))
 
 (deftest lookup-helpers-resolve-and-fall-back
   (is (= :source (catalog/node-category :osc)))

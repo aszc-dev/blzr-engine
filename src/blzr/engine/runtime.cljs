@@ -101,7 +101,14 @@
    "sample-hold-processor.js"
    "slew-processor.js"
    "comparator-processor.js"
-   "vco-processor.js"])
+   "vco-processor.js"
+   "adsr-processor.js"
+   "mux-processor.js"
+   "lfo-processor.js"
+   "fm-op-processor.js"
+   "supersaw-processor.js"
+   "comb-processor.js"
+   "wavefold-processor.js"])
 
 (defn add-worklet-module!
   "Loads one AudioWorklet module into the runtime's context; returns a Promise
@@ -151,6 +158,19 @@
           nil))))
 
 ;; ---- node lifecycle -------------------------------------------------------
+
+(defn- apply-loop!
+  "Sets a buffer source's loop from `data`, whose bounds are fractions of the
+   buffer's duration. Without a loop or a buffer the bounds are zero."
+  [^js source {:keys [loop loopStart loopEnd]}]
+  (let [buffer  (.-buffer source)
+        seconds (fn [fraction]
+                  (if (and loop buffer)
+                    (* (max 0 (min 1 fraction)) (.-duration buffer))
+                    0))]
+    (set! (.-loop source) (boolean loop))
+    (set! (.-loopStart source) (seconds (or loopStart 0)))
+    (set! (.-loopEnd source) (seconds (or loopEnd 1)))))
 
 (defn- audio-buffer->mono [buffer]
   (let [channels (.-numberOfChannels buffer)
@@ -333,6 +353,8 @@
 
         (and spec (:interface (catalog/node type)))
         (let [node (webaudio/create! ctx (catalog/node type) data)]
+          (when (= :sampler type)
+            (apply-loop! node data))
           (.set nodes id node)
           (log/info :audio {:msg "Created Generic Node" :type type}))
 
@@ -457,6 +479,9 @@
 
           (processor-option? param)
           (.postMessage (.-port node) (clj->js {param value}))
+
+          (and (= :sampler node-type) (#{:loop :loopStart :loopEnd} param))
+          (apply-loop! node new-data)
 
           (get-audio-param node param-name)
           (write-automation! rt {:id id
@@ -977,18 +1002,38 @@
 (defn get-node [rt id] (.get (:nodes rt) id))
 
 (defn set-aux-param!
-  [{:keys [ctx aux-nodes]} {:keys [id aux-key value at]}]
+  "Moves the aux source `aux-key` of node `id` to `value`, at `at` or now. `tc`
+   approaches it with that time constant, which is how a glide is written;
+   `:voct` otherwise jumps, as a pitch must."
+  [{:keys [ctx aux-nodes]} {:keys [id aux-key value at tc]}]
   (when-let [aux (.get aux-nodes id)]
     (when-let [node (get aux aux-key)]
       (when-let [param (.-offset node)]
         (let [t (double (or at (when ctx (.-currentTime ctx)) 0.0))
-              v (double value)]
-          (if (and ctx (= "running" (.-state ctx)) (nil? at))
-            (let [tc (case aux-key
-                       :gate       0.003
-                       :velocity   0.005
-                       :pitch-bend 0.008
-                       0.015)]
-              (.cancelScheduledValues param t)
-              (.setTargetAtTime param v t tc))
-            (.setValueAtTime param v t)))))))
+              v (double value)
+              live? (and ctx (= "running" (.-state ctx)) (nil? at))]
+          (cond
+            tc (.setTargetAtTime param v t tc)
+
+            (and live? (not= :voct aux-key))
+            (do (.cancelScheduledValues param t)
+                (.setTargetAtTime param v t (case aux-key
+                                              :gate       0.003
+                                              :velocity   0.005
+                                              :pitch-bend 0.008
+                                              0.015)))
+
+            :else (.setValueAtTime param v t)))))))
+
+(def ^:private pulse-seconds
+  "Long enough that a pulse scheduled at a slightly stale currentTime is still
+   rendered."
+  0.01)
+
+(defn pulse-aux!
+  "Sends a 0-1-0 pulse from the aux source `aux-key` of node `id`, at `at` or now."
+  [{:keys [ctx aux-nodes]} {:keys [id aux-key at]}]
+  (when-let [param (some-> (.get aux-nodes id) (get aux-key) (.-offset))]
+    (let [t (double (or at (when ctx (.-currentTime ctx)) 0.0))]
+      (.setValueAtTime param 1 t)
+      (.setValueAtTime param 0 (+ t pulse-seconds)))))

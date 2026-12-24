@@ -21,7 +21,8 @@
 (def ^:private gen-case
   (gen/let [threshold (gen/double* {:min -1 :max 1 :NaN? false})
             hysteresis (gen/double* {:min 0 :max 0.5 :NaN? false})
-            length (gen/double* {:min 1 :max 20 :NaN? false})
+            length (gen/one-of [(gen/elements [0 0.0625 0.5])
+                              (gen/double* {:min 0 :max 20 :NaN? false})])
             frequency (gen/double* {:min 5 :max 2000 :NaN? false})
             noise (gen/double* {:min 0 :max 0.5 :NaN? false})
             seed gen/nat]

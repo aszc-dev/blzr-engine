@@ -21,6 +21,12 @@
     (.start node t)
     (.start node)))
 
+(defn- soft-limit [x]
+  (let [magnitude (js/Math.abs x)]
+    (if (<= magnitude 0.7)
+      x
+      (* (js/Math.sign x) (+ 0.7 (* 0.25 (js/Math.tanh (/ (- magnitude 0.7) 0.25))))))))
+
 (defn make-distortion-curve [curve-type]
   (let [n 44100
         curve (js/Float32Array. n)]
@@ -33,6 +39,7 @@
                 "hard"  (js/Math.max -1 (js/Math.min 1 (* 3 x)))
                 "fuzz"  (let [sign (if (>= x 0) 1 -1)]
                           (* sign (- 1 (js/Math.exp (* -10 (js/Math.abs x))))))
+                "soft-limit" (soft-limit (dec (* 2 (/ i (dec n)))))
                 x))))
     curve))
 

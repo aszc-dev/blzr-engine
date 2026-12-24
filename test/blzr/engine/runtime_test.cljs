@@ -144,14 +144,16 @@
 (deftest every-curve-is-bounded-and-odd
   ;; A WaveShaper curve maps [-1, 1] onto [-1, 1]. Leaving that range is a
   ;; gain blow-up; breaking odd symmetry flips the polarity of one half-wave
-  ;; and adds DC. Sample i sits at x = 2i/n - 1, so sample n-i sits at -x.
+  ;; and adds DC. "soft-limit" sample i sits at x = 2i/(n-1) - 1, where
+  ;; WaveShaper reads it; the older presets sit at 2i/n - 1.
   (doseq [curve-type (get-in catalog/node-specs [:dist :params :curve :options])]
     (testing curve-type
       (let [curve (rt/make-distortion-curve curve-type)
-            n     (.-length curve)]
+            n     (.-length curve)
+            mirror (if (= "soft-limit" curve-type) (dec n) n)]
         (is (every? #(<= -1 % 1) (array-seq curve)) "stays within [-1, 1]")
-        (is (every? (fn [i] (< (js/Math.abs (+ (aget curve i) (aget curve (- n i)))) 1e-6))
-                    (range 1 n))
+        (is (every? (fn [i] (< (js/Math.abs (+ (aget curve i) (aget curve (- mirror i)))) 1e-6))
+                    (range 1 mirror))
             "is odd: f(-x) = -f(x)")))))
 
 (defn- reverb-peak
@@ -231,19 +233,19 @@
           r       (rt/create-runtime offline)
           buf     (.createBuffer offline 1 4410 44100)]
       (.fill (.getChannelData buf 0) 0.5)
-      (rt/mount! r {:nodes {"s"   {:type "sampler" :data {:loop true :loopStart 0.01 :loopEnd 0.08 :playbackRate 1.5}}
+      (rt/mount! r {:nodes {"s"   {:type "sampler" :data {:loop true :loopStart 0.1 :loopEnd 0.8 :playbackRate 1.5}}
                             "out" {:type "out" :data {}}}
                     :edges [{:source "s" :sourceHandle "audio-out" :target "out" :targetHandle "audio-in"}]})
       (let [initial (rt/get-node r "s")]
         (is (instance? js/AudioBufferSourceNode initial))
         (is (true? (.-loop initial)))
-        (is (= 0.01 (.-loopStart initial)))
-        (is (= 0.08 (.-loopEnd initial)))
+        (is (= [0 0] [(.-loopStart initial) (.-loopEnd initial)]) "no buffer yet")
         (rt/set-param! r {:id "s" :param :buffer :value buf})
         (let [loaded (rt/get-node r "s")]
           (is (not (identical? initial loaded)))
           (is (true? (.-loop loaded)))
-          (is (= 0.08 (.-loopEnd loaded)))
+          (is (< (js/Math.abs (- 0.01 (.-loopStart loaded))) 1e-9))
+          (is (< (js/Math.abs (- 0.08 (.-loopEnd loaded))) 1e-9))
           (rt/play-sample! r {:id "s"})
           (let [retriggered (rt/get-node r "s")]
             (is (not (identical? loaded retriggered)))
@@ -277,6 +279,47 @@
                      onsets (filterv #(and (> (aget ch %) 0.5) (< (aget ch (dec %)) 0.5)) (range 1 rate))]
                  (is (= (count hits) (count onsets)))
                  (is (every? #(<= (js/Math.abs %) 1) (map #(- %1 (* rate %2)) onsets hits)))
+                 (done)))
+             (fn [e] (is false (str e)) (done))))))
+
+(deftest sampler-loop-bounds-are-fractions-of-the-buffer
+  (let [ctx (js/OfflineAudioContext. 1 128 44100)
+        r   (rt/create-runtime ctx)
+        buf (.createBuffer ctx 1 88200 44100)
+        loop-state #(let [node (rt/get-node r "s")]
+                      [(.-loop node) (.-loopStart node) (.-loopEnd node)])]
+    (rt/create-node! r {:id "s" :type :sampler :data {:buffer buf}})
+    (is (= [false 0 0] (loop-state)) "one-shot by default")
+    (rt/set-param! r {:id "s" :param :loop :value true})
+    (is (= [true 0 2] (loop-state)))
+    (rt/set-param! r {:id "s" :param :loopStart :value 0.25})
+    (rt/set-param! r {:id "s" :param :loopEnd :value 0.75})
+    (is (= [true 0.5 1.5] (loop-state)))
+    (rt/set-param! r {:id "s" :param :loopEnd :value 3})
+    (is (= [true 0.5 2] (loop-state)) "clamped to the buffer")
+    (rt/set-param! r {:id "s" :param :loop :value false})
+    (is (= [false 0 0] (loop-state)))))
+
+(deftest a-looping-sampler-sounds-past-its-buffer-until-the-next-hit-or-panic
+  (async done
+    (let [rate    44100
+          offline (js/OfflineAudioContext. 1 rate rate)
+          r       (rt/create-runtime offline)
+          buf     (.createBuffer offline 1 441 rate)
+          stopped (atom 0)]
+      (.fill (.getChannelData buf 0) 0.25)
+      (rt/mount! r {:nodes {"s"   {:type "sampler" :data {:buffer buf :loop true}}
+                            "out" {:type "out" :data {}}}
+                    :edges [{:source "s" :sourceHandle "audio-out" :target "out" :targetHandle "audio-in"}]})
+      (rt/play-sample! r {:id "s" :at 0.5})
+      (.then (.startRendering offline)
+             (fn [rendered]
+               (let [ch (.getChannelData rendered 0)]
+                 (is (= [0.25 0.25 0.25] (mapv #(aget ch %) [11025 30000 44099]))
+                     "one looping source at a time, before and after the hit")
+                 (set! (.-stop (rt/get-node r "s")) #(swap! stopped inc))
+                 (rt/panic! r)
+                 (is (= 1 @stopped))
                  (done)))
              (fn [e] (is false (str e)) (done))))))
 
@@ -374,3 +417,95 @@
                               :disconnect (fn [])})
     (rt/reset-graph! r)
     (is (= [true] @posted))))
+
+(deftest a-midi-node-has-a-source-per-output-and-drops-them-with-it
+  (let [r       (rt/create-runtime (js/OfflineAudioContext. 1 128 44100))
+        outputs (get-in catalog/node-specs [:midi :cv-outputs])
+        sources (fn [] (mapv #(rt/resolve-source-node r "m" (name %) "gain") outputs))
+        stopped (atom 0)]
+    (rt/create-node! r {:id "m" :type :midi :data {}})
+    (let [created (sources)]
+      (is (= (count outputs) (count (set created))))
+      (is (every? #(zero? (.. % -offset -value)) created))
+      (doseq [source created]
+        (set! (.-stop source) #(swap! stopped inc)))
+      (rt/panic! r)
+      (is (= (count outputs) @stopped)))
+    (reset! stopped 0)
+    (rt/create-node! r {:id "m" :type :midi :data {}})
+    (doseq [source (sources)]
+      (set! (.-stop source) #(swap! stopped inc)))
+    (rt/destroy-node! r "m")
+    (is (= (count outputs) @stopped))))
+
+(defn- render-aux
+  "Renders output `handle` of a MIDI node after `drive!` runs on the runtime."
+  [handle drive!]
+  (let [ctx (js/OfflineAudioContext. 1 4800 48000)
+        r   (rt/create-runtime ctx)]
+    (rt/create-node! r {:id "m" :type :midi :data {}})
+    (.connect (rt/resolve-source-node r "m" handle "gain") (.-destination ctx))
+    (drive! r)
+    (.then (.startRendering ctx) #(.getChannelData % 0))))
+
+(deftest a-trigger-pulse-lasts-ten-milliseconds
+  (async done
+    (.then (render-aux "trig" #(rt/pulse-aux! % {:id "m" :aux-key :trig :at 0.02}))
+           (fn [out]
+             (is (= [0 1 1 0] (mapv #(aget out %) [959 960 1439 1441])))
+             (done)))))
+
+(deftest a-volt-per-octave-output-jumps-unless-given-a-glide
+  (async done
+    (.then (js/Promise.all
+            #js [(render-aux "voct" #(rt/set-aux-param! % {:id "m" :aux-key :voct :value 1}))
+                 (render-aux "voct" #(rt/set-aux-param! % {:id "m" :aux-key :voct :value 1 :tc 0.05}))])
+           (fn [[jumped glided]]
+             (is (= 1 (aget jumped 0)))
+             (is (< 0.5 (aget glided 4799) 0.95))
+             (done)))))
+
+(deftest default-worklets-register-and-run-the-new-sources-and-effects
+  (async done
+    (let [ctx (js/OfflineAudioContext. 2 9600 48000)
+          r   (rt/create-runtime ctx {:worklet-base "/base/resources/blzr/engine/worklets/"})]
+      (-> (rt/register-worklets! r)
+          (.then (fn [r]
+                   (rt/mount! r {:nodes {"lfo"  {:type "lfo" :data {:shape "square" :rate 1}}
+                                         "op"   {:type "fm-op" :data {}}
+                                         "saws" {:type "supersaw" :data {}}
+                                         "comb" {:type "comb" :data {}}
+                                         "fold" {:type "wavefold" :data {:mode "triangle"}}
+                                         "out"  {:type "out" :data {}}}
+                                 :edges [{:source "lfo" :target "op" :targetHandle "pm"}
+                                         {:source "op" :target "comb" :targetHandle "audio-in"}
+                                         {:source "comb" :target "fold" :targetHandle "audio-in"}
+                                         {:source "fold" :target "out" :targetHandle "audio-in"}
+                                         {:source "saws" :target "out" :targetHandle "audio-in"}]})
+                   (.startRendering ctx)))
+          (.then (fn [buf]
+                   (let [l (.getChannelData buf 0)
+                         r (.getChannelData buf 1)]
+                     (is (some #(> (js/Math.abs %) 0.1) (array-seq l)))
+                     (is (some #(not= (aget l %) (aget r %)) (range (.-length l))) "the supersaw is stereo")
+                   (done))
+                 (fn [e] (is false (str e)) (done))))))))
+
+(deftest default-worklets-register-and-run-adsr-into-mux
+  (async done
+    (let [ctx (js/OfflineAudioContext. 2 4800 48000)
+          r   (rt/create-runtime ctx {:worklet-base "/base/resources/blzr/engine/worklets/"})]
+      (-> (rt/register-worklets! r)
+          (.then (fn [r]
+                   (rt/mount! r {:nodes {"g"   {:type "const" :data {:offset 1}}
+                                         "env" {:type "adsr" :data {:attack 0.001 :sustain 1 :shape "linear"}}
+                                         "mux" {:type "mux" :data {:select 1}}
+                                         "out" {:type "out" :data {}}}
+                                 :edges [{:source "g" :target "env" :targetHandle "gate"}
+                                         {:source "env" :target "mux" :targetHandle "in1"}
+                                         {:source "mux" :target "out" :targetHandle "audio-in"}]})
+                   (.startRendering ctx)))
+          (.then (fn [buf]
+                   (is (= [1 1] [(aget (.getChannelData buf 0) 2400) (aget (.getChannelData buf 1) 2400)]))
+                   (done))
+                 (fn [e] (is false (str e)) (done)))))))

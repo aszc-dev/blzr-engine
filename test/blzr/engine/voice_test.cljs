@@ -108,3 +108,22 @@
 (deftest mount-voices-default-returns-single
   (is (= {:strategy :none :voices :single}
          (voice/mount-voices nil {:voicing/strategy nil} nil))))
+
+(deftest mount-voices-drives-volt-per-octave-trigger-and-mod-wheel
+  (async done
+    (let [ctx  (js/OfflineAudioContext. 3 4800 48000)
+          r    (rt/create-runtime ctx)
+          join (.createChannelMerger ctx 3)
+          pool (voice/mount-voices r {:voicing/mode :mono :voicing/strategy :graph-clone}
+                                   {:nodes {"midi" {:type :midi :data {}}} :edges []})]
+      (doseq [[i handle] (map-indexed vector ["voct" "trig" "mod-wheel"])]
+        (.connect (rt/resolve-source-node r "midi#0" handle "gain") join 0 i))
+      (.connect join (.-destination ctx))
+      ((:mod-wheel! pool) 0.5 0.0)
+      ((:note-on! pool) 72 100 0 0.02)
+      (.then (.startRendering ctx)
+             (fn [buf]
+               (let [at #(aget (.getChannelData buf %1) %2)]
+                 (is (= [1 0 0.5] [(at 0 1000) (at 1 100) (at 2 1000)]))
+                 (is (= [1 0] [(at 1 1000) (at 1 1600)]))
+                 (done)))))))

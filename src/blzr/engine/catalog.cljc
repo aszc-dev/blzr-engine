@@ -54,7 +54,7 @@
          :capability "Second-order filter: lowpass, highpass, bandpass, lowshelf, highshelf, peaking, notch or allpass."
          :visual {:kind :response :rows 3}
          :members {:frequency {:label "Cutoff" :scale :log}
-                   :Q         {:label "Resonance" :min 0.0001 :max 1000 :scale :log}
+                   :Q         {:label "Resonance" :min -24 :max 1000 :scale :log}
                    :detune    {:label "Detune" :min -4800 :max 4800}
                    :gain      {:label "Gain (dB)" :min -40 :max 40}
                    :type      {:label "Type"}}}
@@ -108,7 +108,7 @@
           :category :effect
           :capability "Waveshaper with preset curves and optional oversampling."
           :visual {:kind :transfer :rows 3}
-          :members {:curve      {:label "Curve" :presets ["soft" "hard" "fuzz" "clean"] :default "soft"}
+          :members {:curve      {:label "Curve" :presets ["soft" "hard" "fuzz" "clean" "soft-limit"] :default "soft"}
                     :oversample {:label "Oversamp"}}}
 
    :reverb {:interface "ConvolverNode"
@@ -132,8 +132,10 @@
                        :playbackRate {:label "Speed" :min 0.01 :max 10 :step 0.01}
                        :detune       {:label "Detune" :min -4800 :max 4800 :step 1}
                        :loop         {:label "Loop"}
-                       :loopStart    {:hidden? true}
-                       :loopEnd      {:hidden? true}}}
+                       :loopStart    {:label "Loop In" :default 0 :min 0 :max 1 :step 0.001
+                                      :doc "Start of the loop as a fraction of the buffer's duration."}
+                       :loopEnd      {:label "Loop Out" :default 1 :min 0 :max 1 :step 0.001
+                                      :doc "End of the loop as a fraction of the buffer's duration. An end not after the start loops the whole buffer."}}}
 
    :in {:interface "MediaStreamAudioSourceNode"
         :name "Audio Input"
@@ -327,8 +329,55 @@
                     :default 0.01 :min 0 :max 1 :step 0.001 :label "Hyst"
                     :doc "Width of the band around the threshold: the gate rises above threshold + hysteresis/2 and falls below threshold − hysteresis/2."}
                    {:name :length :kind :attribute :widget :param
-                    :default 10 :min 1 :max 1000 :step 1 :label "Trig ms" :scale :log
-                    :doc "Length of the trigger pulse in milliseconds. A new rising edge restarts it."}]}
+                    :default 10 :min 0 :max 1000 :step 0.0625 :label "Trig ms" :scale :log
+                    :doc "Length of the trigger pulse in milliseconds, at least one sample. A new rising edge restarts it."}]}
+
+   :adsr {:name "ADSR"
+          :category :routing
+          :capability "Attack, decay, sustain, release envelope driven by a gate, with a trigger input that restarts the attack."
+          :visual {:kind :adsr :rows 3}
+          :worklet-name "adsr-processor"
+          :worklet-options {:numberOfInputs 2
+                            :channelCount 1
+                            :channelCountMode "explicit"}
+          :processor-options [:shape]
+          :inputs [:gate :trig]
+          :input-indices {:gate 0 :trig 1}
+          :input-labels {:gate "Gate" :trig "Trig"}
+          :outputs [:audio-out]
+          :members [{:name :attack :kind :attribute :widget :param
+                     :default 0.01 :min 0.0005 :max 20 :label "Attack" :scale :log
+                     :doc "Seconds from zero to full level."}
+                    {:name :decay :kind :attribute :widget :param
+                     :default 0.2 :min 0.0005 :max 30 :label "Decay" :scale :log
+                     :doc "Seconds to fall from full level to the sustain level: all of it when linear, 95 % (analog) or 99 % (exp) otherwise."}
+                    {:name :sustain :kind :attribute :widget :param
+                     :default 0.7 :min 0 :max 1 :step 0.001 :label "Sustain" :scale :linear
+                     :doc "Level held while the gate is high."}
+                    {:name :release :kind :attribute :widget :param
+                     :default 0.3 :min 0.0005 :max 30 :label "Release" :scale :log
+                     :doc "Seconds to fall to zero once the gate drops, measured like Decay."}
+                    {:name :shape :kind :attribute :widget :enum
+                     :enum ["analog" "exp" "linear"] :default "analog" :label "Shape"}]}
+
+   :mux {:name "Mux"
+         :category :routing
+         :capability "Selects or crossfades between four inputs."
+         :worklet-name "mux-processor"
+         :worklet-options {:numberOfInputs 4
+                           :outputChannelCount [2]
+                           :channelCount 2
+                           :channelCountMode "explicit"}
+         :processor-options [:mode]
+         :inputs [:in0 :in1 :in2 :in3]
+         :input-indices {:in0 0 :in1 1 :in2 2 :in3 3}
+         :outputs [:audio-out]
+         :members [{:name :select :kind :attribute :widget :param
+                    :default 0 :min 0 :max 3 :step 0.001 :label "Select" :scale :linear
+                    :doc "Input to play, counted from 0. Connect a signal to move it."}
+                   {:name :mode :kind :attribute :widget :enum
+                    :enum ["fade" "step"] :default "fade" :label "Mode"
+                    :doc "Fade crossfades neighbouring inputs; step switches to the nearest one over 1 ms."}]}
 
    :vco {:name "VCO"
          :category :source
@@ -450,6 +499,123 @@
                       {:name :drive :kind :attribute :widget :param
                        :default 1 :min 0.5 :max 20 :step 0.01 :label "Drive" :scale :log}]}
 
+   :lfo {:name "LFO"
+         :category :source
+         :capability "Low-frequency oscillator with sine, triangle, saw, reverse saw, square, sample-and-hold and smooth random shapes, phase reset and a gated fade-in."
+         :worklet-name "lfo-processor"
+         :worklet-options {:numberOfInputs 2
+                           :outputChannelCount [1]
+                           :channelCount 1
+                           :channelCountMode "explicit"}
+         :processor-options [:shape]
+         :inputs [:gate :trig]
+         :input-indices {:gate 0 :trig 1}
+         :input-labels {:gate "Gate" :trig "Trig"}
+         :outputs [:audio-out]
+         :members [{:name :rate :kind :attribute :widget :param
+                    :default 2 :min 0.01 :max 50 :label "Rate" :scale :log
+                    :doc "Cycles per second."}
+                   {:name :delay :kind :attribute :widget :param
+                    :default 0 :min 0 :max 10 :label "Delay" :scale :log
+                    :doc "Seconds to fade in from each rising edge of the gate. Without a gate, or at zero, the level is full."}
+                   {:name :phase :kind :attribute :widget :param
+                    :default 0 :min 0 :max 1 :step 0.001 :label "Phase" :scale :linear
+                    :doc "Phase offset in cycles, and the point a trigger restarts from."}
+                   {:name :shape :kind :attribute :widget :enum
+                    :enum ["sine" "triangle" "saw" "rev-saw" "square" "s&h" "random"]
+                    :default "triangle" :label "Shape"}]}
+
+   :fm-op {:name "FM Operator"
+           :category :source
+           :capability "Sine operator with through-zero phase modulation, frequency ratio and self-feedback."
+           :worklet-name "fm-op-processor"
+           :worklet-options {:numberOfInputs 1
+                             :outputChannelCount [1]
+                             :channelCount 1
+                             :channelCountMode "explicit"}
+           :inputs [:pm]
+           :input-indices {:pm 0}
+           :input-labels {:pm "PM"}
+           :outputs [:audio-out]
+           :members [{:name :frequency :kind :attribute :widget :param
+                      :default 220 :min 0 :max 20000 :label "Freq" :scale :log}
+                     {:name :detune :kind :attribute :widget :param
+                      :default 0 :min -4800 :max 4800 :step 1 :label "Detune" :scale :linear}
+                     {:name :ratio :kind :attribute :widget :param
+                      :default 1 :min 0.25 :max 16 :step 0.01 :label "Ratio" :scale :log
+                      :doc "Multiplies Freq, so a pitch signal can drive Freq directly."}
+                     {:name :index :kind :attribute :widget :param
+                      :default 1 :min 0 :max 16 :step 0.001 :label "Index" :scale :linear
+                      :doc "Phase deviation in radians for a PM input of 1."}
+                     {:name :feedback :kind :attribute :widget :param
+                      :default 0 :min 0 :max 1 :step 0.001 :label "Feedback" :scale :linear
+                      :doc "Self-modulation; 1 is pi/2 radians, a saw-like spectrum."}]}
+
+   :supersaw {:name "Supersaw"
+              :category :source
+              :capability "Seven detuned band-limited sawtooths in stereo, after the Roland JP-8000."
+              :worklet-name "supersaw-processor"
+              :worklet-options {:numberOfInputs 0 :outputChannelCount [2]}
+              :inputs []
+              :outputs [:audio-out]
+              :members [{:name :frequency :kind :attribute :widget :param
+                         :default 220 :min 0 :max 20000 :label "Freq" :scale :log}
+                        {:name :detune :kind :attribute :widget :param
+                         :default 0 :min -4800 :max 4800 :step 1 :label "Detune" :scale :linear}
+                        {:name :spread :kind :attribute :widget :param
+                         :default 0.35 :min 0 :max 1 :step 0.001 :label "Spread" :scale :linear
+                         :doc "Detune of the side voices, up to 110 cents for the outer pair."}
+                        {:name :mix :kind :attribute :widget :param
+                         :default 0.7 :min 0 :max 1 :step 0.001 :label "Mix" :scale :linear
+                         :doc "Level of each side voice against the centre."}
+                        {:name :width :kind :attribute :widget :param
+                         :default 0.8 :min 0 :max 1 :step 0.001 :label "Width" :scale :linear
+                         :doc "Stereo spread of the side voices."}]}
+
+   :comb {:name "Comb"
+          :category :effect
+          :capability "Tuned feedback comb with damping, for plucked strings, resonators and flanging. Loop gain is not compensated."
+          :worklet-name "comb-processor"
+          :worklet-options {:numberOfInputs 1
+                            :outputChannelCount [1]
+                            :channelCount 1
+                            :channelCountMode "explicit"}
+          :inputs [:audio-in]
+          :outputs [:audio-out]
+          :members [{:name :frequency :kind :attribute :widget :param
+                     :default 220 :min 20 :max 10000 :label "Freq" :scale :log}
+                    {:name :detune :kind :attribute :widget :param
+                     :default 0 :min -4800 :max 4800 :step 1 :label "Detune" :scale :linear}
+                    {:name :feedback :kind :attribute :widget :param
+                     :default 0.9 :min -0.995 :max 0.995 :step 0.001 :label "Feedback" :scale :linear
+                     :doc "Loop gain. Negative values sound an octave lower with odd harmonics."}
+                    {:name :damping :kind :attribute :widget :param
+                     :default 0.2 :min 0 :max 1 :step 0.001 :label "Damping" :scale :linear
+                     :doc "High-frequency loss per round trip."}
+                    {:name :mix :kind :attribute :widget :param
+                     :default 1 :min 0 :max 1 :step 0.001 :label "Mix" :scale :linear}]}
+
+   :wavefold {:name "Wavefolder"
+              :category :effect
+              :capability "Sine or triangle wavefolder, or a sample-rate and bit-depth crusher."
+              :worklet-name "wavefold-processor"
+              :worklet-options {:numberOfInputs 1
+                                :outputChannelCount [1]
+                                :channelCount 1
+                                :channelCountMode "explicit"}
+              :processor-options [:mode]
+              :inputs [:audio-in]
+              :outputs [:audio-out]
+              :members [{:name :drive :kind :attribute :widget :param
+                         :default 2 :min 1 :max 16 :step 0.01 :label "Drive" :scale :log}
+                        {:name :bias :kind :attribute :widget :param
+                         :default 0 :min -1 :max 1 :step 0.001 :label "Bias" :scale :linear
+                         :doc "Offset before folding, for even harmonics."}
+                        {:name :mix :kind :attribute :widget :param
+                         :default 1 :min 0 :max 1 :step 0.001 :label "Mix" :scale :linear}
+                        {:name :mode :kind :attribute :widget :enum
+                         :enum ["sine" "triangle" "crush"] :default "sine" :label "Mode"}]}
+
    :granular {:name "Granular"
               :category :source
               :capability "Granular playback of a loaded sample: density, scan position, grain length and spray."
@@ -474,8 +640,9 @@
            :members [{:name :type :kind :attribute :widget :enum
                       :enum ["white" "pink" "brown"] :default "white" :label "Color"}]}
 
-   :midi (midi-spec->custom (:midi midi/midi-node-specs)
-                            "Converts MIDI notes into pitch, gate, velocity, pitch-bend and aftertouch signals.")
+   :midi (assoc (midi-spec->custom (:midi midi/midi-node-specs)
+                                   "Converts MIDI notes into pitch, gate, velocity, pitch-bend, aftertouch, 1 V/oct, trigger and mod wheel signals.")
+                :cells 2)
 
    :midi-cc (midi-spec->custom (:midi-cc midi/midi-node-specs)
                                "Converts one MIDI Control Change controller into a signal between Min and Max.")

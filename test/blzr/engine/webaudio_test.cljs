@@ -203,3 +203,18 @@
       (is (not= (channel a 0) (channel a 1)) "channels differ"))
     (is (not= (channel (wa/generate-impulse-response ctx "room" 1) 0)
               (channel (wa/generate-impulse-response ctx "room" 2) 0)))))
+
+(deftest soft-limit-passes-quiet-signals-and-rounds-off-loud-ones
+  (let [curve (wa/make-distortion-curve "soft-limit")
+        n     (.-length curve)
+        at    (fn [x]
+                (let [v (* (/ (dec n) 2) (inc x))
+                      i (min (- n 2) (js/Math.floor v))]
+                  (+ (aget curve i) (* (- v i) (- (aget curve (inc i)) (aget curve i))))))]
+    (is (< (js/Math.abs (at 0)) 1e-7))
+    (doseq [x [0.1 0.5 0.7]]
+      (is (< (js/Math.abs (- x (at x))) 1e-6))
+      (is (< (js/Math.abs (+ x (at (- x)))) 1e-6)))
+    (doseq [x [0.8 1]]
+      (is (< (js/Math.abs (- (at x) (+ 0.7 (* 0.25 (js/Math.tanh (/ (- x 0.7) 0.25)))))) 1e-6)))
+    (is (every? #(<= -1 % 1) (array-seq curve)))))

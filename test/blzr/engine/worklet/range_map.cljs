@@ -338,6 +338,169 @@
                                 total))]
     {:log2-spread (js/Math.log2 (max spread 1))}))
 
+;; ADSR
+
+(defn- adsr-render [shape params gate-frames frames]
+  (let [gate (doto (js/Float32Array. frames) (.fill 1 0 gate-frames))]
+    (ffirst (h/render (processor "adsr-processor")
+                      {:frames frames :inputs [[gate] nil] :params params
+                       :options {:shape shape}}))))
+
+(defn- adsr-attack [shape]
+  (fn [attack]
+    (let [frames (js/Math.ceil (* 1.1 attack sample-rate))
+          out (adsr-render shape {:attack attack} frames (+ frames 128))]
+      {:log2-s (js/Math.log2 (/ (inc (first-frame #(>= % 1) out 0)) sample-rate))})))
+
+(defn- adsr-fall
+  "log2 seconds for the decay (to sustain 0) or release (from 1) to reach 0.1."
+  [shape param]
+  (fn [v]
+    (let [decay? (= param :decay)
+          start (js/Math.ceil (* 0.001 sample-rate))
+          frames (js/Math.ceil (+ start (* 1.2 v sample-rate)))
+          out (adsr-render shape
+                           (if decay?
+                             {:attack 0.001 :decay v :sustain 0}
+                             {:attack 0.001 :decay 0.0005 :sustain 1 :release v})
+                           (if decay? frames start)
+                           frames)]
+      {:log2-s (js/Math.log2 (/ (- (first-frame #(<= % 0.1) out start) start) sample-rate))})))
+
+(defn- adsr-sustain [shape]
+  (fn [sustain]
+    (let [out (adsr-render shape {:attack 0.001 :decay 0.005 :sustain sustain} 4800 4800)]
+      {:level-db (db (max 1e-3 (aget out 4799)))})))
+
+;; Mux
+
+(defn- mux-balance
+  "Level of the mix of four uncorrelated noises along the whole crossfade."
+  [select]
+  (let [frames sample-rate
+        a (h/signal {:kind :noise :seed 1} frames)
+        inputs (into [[a]] (map (fn [seed] [(h/signal {:kind :noise :seed seed} frames)])) [2 3 4])
+        out (ffirst (h/render (processor "mux-processor")
+                              {:frames frames :inputs inputs
+                               :params {:select select} :output-channels [2]}))]
+    {:level-db (- (db (h/rms out)) (db (h/rms a)))}))
+
+;; Single-output nodes
+
+(defn- render-node
+  "First channel of a node's only output, for `frames` frames."
+  [worklet-name params frames & {:keys [inputs options channels] :or {inputs [] channels 1}}]
+  (first (h/render (processor worklet-name)
+                   {:frames frames :inputs inputs :params params :options options
+                    :output-channels [channels]})))
+
+(defn- sine [frequency amplitude frames]
+  (h/signal {:kind :sine :frequency frequency :amplitude amplitude :sample-rate sample-rate} frames))
+
+(def ^:private tone-hz (/ (* fundamental-bin sample-rate) fft-size))
+
+(defn- level-at [out f]
+  (- (h/magnitude-db out f sample-rate) (db (/ (.-length out) 2))))
+
+(defn- spectral-spread
+  "log2 of the RMS spread in Hz of the spectrum of `y` around its centroid,
+   over the bins up to `top`."
+  [^js y size top]
+  (let [spectrum (h/power-spectrum (.subarray y size) size)
+        bins (range 1 (js/Math.floor (/ (* top size) sample-rate)))
+        hz #(/ (* % sample-rate) size)
+        total (reduce + (map #(aget spectrum %) bins))
+        centroid (/ (reduce + (map #(* (hz %) (aget spectrum %)) bins)) total)]
+    {:log2-spread (js/Math.log2
+                   (max 1 (js/Math.sqrt (/ (reduce + (map #(* (js/Math.pow (- (hz %) centroid) 2) (aget spectrum %)) bins))
+                                           total))))}))
+
+(defn- lfo-rate [rate]
+  (let [frames (js/Math.ceil (* (/ 8 rate) sample-rate))
+        [out] (render-node "lfo-processor" {:rate rate} frames :inputs [nil nil])]
+    {:octaves (js/Math.log2 (h/crossing-frequency out 0 sample-rate))}))
+
+(defn- lfo-delay [delay]
+  (let [frames (js/Math.ceil (* (max 0.02 (* 1.1 delay)) sample-rate))
+        gate (doto (js/Float32Array. frames) (.fill 1))
+        [out] (render-node "lfo-processor" {:delay delay :rate 50} frames
+                           :inputs [[gate] nil] :options {:shape "square"})]
+    {:log2-s (js/Math.log2 (/ (inc (first-frame #(>= (js/Math.abs %) 0.5) out 0)) sample-rate))}))
+
+(defn- lfo-phase [phase]
+  (let [[out] (render-node "lfo-processor" {:phase phase} 128 :inputs [nil nil] :options {:shape "triangle"})]
+    {:start (aget out 0)}))
+
+(defn- pitch-of [worklet-name param]
+  (fn [v]
+    (let [[out] (render-node worklet-name {param v :index 0} sample-rate)]
+      {:octaves (js/Math.log2 (or (h/crossing-frequency out 0 sample-rate) 1))})))
+
+(defn- fm-spread [param params]
+  (fn [v]
+    (let [frames (* 8 fft-size)
+          [out] (render-node "fm-op-processor" (assoc params :frequency tone-hz param v) frames
+                             :inputs [[(sine tone-hz 1 frames)]])]
+      (spectral-spread out fft-size top-hz))))
+
+(def ^:private saw-hz 1000)
+
+(defn- supersaw-render [params]
+  (render-node "supersaw-processor" (merge {:frequency saw-hz :spread 0.5 :mix 1} params)
+               (* 2 sample-rate) :channels 2))
+
+(defn- supersaw-spread [spread]
+  (let [[left] (supersaw-render {:spread spread :width 0})
+        size 32768
+        spectrum (h/power-spectrum (.subarray left size) size)
+        bins (range (js/Math.floor (/ (* 0.9 saw-hz size) sample-rate))
+                    (js/Math.ceil (/ (* 1.1 saw-hz size) sample-rate)))
+        total (reduce + (map #(aget spectrum %) bins))
+        hz #(/ (* % sample-rate) size)
+        spread (js/Math.sqrt (/ (reduce + (map #(* (js/Math.pow (- (hz %) saw-hz) 2) (aget spectrum %)) bins))
+                                total))]
+    {:log2-spread-hz (js/Math.log2 (max 1 spread))}))
+
+(defn- supersaw-mix [mix]
+  (let [[left] (supersaw-render {:mix mix :spread 0.9 :width 0})
+        centre (js/Math.pow 10 (/ (level-at left saw-hz) 10))
+        total (* 2 (js/Math.pow (h/rms left) 2))]
+    {:sides-db (* 10 (js/Math.log10 (max 1e-3 (/ (- total centre) total))))}))
+
+(defn- supersaw-width [width]
+  (let [[left right] (supersaw-render {:width width :spread 0.6})]
+    {:width (- 1 (correlation left right 0))}))
+
+(defn- comb-ir [params]
+  (first (render-node "comb-processor" params (* 2 sample-rate)
+                      :inputs [[(h/signal {:kind :impulse} (* 2 sample-rate))]])))
+
+(defn- comb-pitch [frequency]
+  (let [out (comb-ir {:frequency frequency :feedback 0.99 :damping 0})
+        level #(h/magnitude-db out (* frequency (js/Math.pow 2 (/ % 1200))) sample-rate)]
+    {:octaves (js/Math.log2 (* frequency (js/Math.pow 2 (/ (apply max-key level (range -30 31 2)) 1200))))}))
+
+(defn- comb-feedback [feedback]
+  {:peak-db (h/magnitude-db (comb-ir {:feedback feedback :damping 0}) (if (neg? feedback) 110 220) sample-rate)})
+
+(defn- comb-damping
+  "Level 0.1 s into the ring of the eighth partial of 200 Hz."
+  [damping]
+  (let [late (.subarray (comb-ir {:frequency 200 :feedback 0.99 :damping damping}) 4800 9600)]
+    {:partial-db (max -120 (h/magnitude-db late 1600 sample-rate))}))
+
+(defn- comb-mix [mix]
+  (let [out (comb-ir {:mix mix :damping 0})]
+    {:wet-db (db (max 1e-6 (h/rms (.subarray out 1 sample-rate))))}))
+
+(defn- wavefold-measure [mode param params]
+  (fn [v]
+    (let [frames (* 8 fft-size)
+          [out] (render-node "wavefold-processor" (assoc params param v) frames
+                             :inputs [[(sine tone-hz 0.5 frames)]] :options {:mode mode})]
+      {:thd-db (harmonic-distortion-db out)
+       :level-db (db (max 1e-6 (h/rms out fft-size)))})))
+
 ;; Sweeps
 
 (def sweeps
@@ -362,6 +525,11 @@
    {:node :korg35 :param :drive :label "lowpass, sine -6 dBFS" :measure (korg35-drive "lowpass" 0.5)}
    {:node :env :param :attack :label "10-90 % rise" :measure (env-time :attack)}
    {:node :env :param :release :label "90-10 % fall" :measure (env-time :release)}
+   {:node :adsr :param :attack :label "analog, time to full" :measure (adsr-attack "analog")}
+   {:node :adsr :param :decay :label "analog, time to -20 dB" :measure (adsr-fall "analog" :decay)}
+   {:node :adsr :param :sustain :label "analog, held level" :measure (adsr-sustain "analog")}
+   {:node :adsr :param :release :label "analog, time to -20 dB" :measure (adsr-fall "analog" :release)}
+   {:node :mux :param :select :label "fade 0-3, noise" :measure mux-balance}
    {:node :slew :param :rise :label "10-90 % rise" :measure (slew-time :rise)}
    {:node :slew :param :fall :label "90-10 % fall" :measure (slew-time :fall)}
    {:node :vco :param :pw :label "pulse, 111 Hz" :measure vco-pulse}
@@ -369,7 +537,26 @@
    {:node :granular :param :density :label "grain 80 ms" :measure (granular-overlap :density)}
    {:node :granular :param :grainMs :label "density 20/s" :measure (granular-overlap :grainMs)}
    {:node :granular :param :scanSpray :label "read positions" :measure granular-scan-spread}
-   {:node :granular :param :panSpray :label "stereo width" :measure granular-width}])
+   {:node :granular :param :panSpray :label "stereo width" :measure granular-width}
+   {:node :lfo :param :rate :label "measured rate" :measure lfo-rate}
+   {:node :lfo :param :delay :label "time to half level" :measure lfo-delay}
+   {:node :lfo :param :phase :label "triangle, first sample" :measure lfo-phase}
+   {:node :fm-op :param :frequency :label "measured pitch" :measure (pitch-of "fm-op-processor" :frequency)}
+   {:node :fm-op :param :ratio :label "measured pitch" :measure (pitch-of "fm-op-processor" :ratio)}
+   {:node :fm-op :param :index :label "1:1 modulator" :measure (fm-spread :index {})}
+   {:node :fm-op :param :feedback :label "no modulator" :measure (fm-spread :feedback {:index 0})}
+   {:node :supersaw :param :spread :label "1 kHz, spread around f0" :measure supersaw-spread}
+   {:node :supersaw :param :mix :label "1 kHz, side share" :measure supersaw-mix}
+   {:node :supersaw :param :width :label "stereo width" :measure supersaw-width}
+   {:node :comb :param :frequency :label "resonance" :measure comb-pitch}
+   {:node :comb :param :feedback :label "resonance height" :measure comb-feedback}
+   {:node :comb :param :damping :label "8th partial" :measure comb-damping}
+   {:node :comb :param :mix :label "impulse tail" :measure comb-mix}
+   {:node :wavefold :param :drive :label "sine mode" :measure (wavefold-measure "sine" :drive {})}
+   {:node :wavefold :param :drive :label "triangle mode" :measure (wavefold-measure "triangle" :drive {})}
+   {:node :wavefold :param :drive :label "crush mode" :measure (wavefold-measure "crush" :drive {})}
+   {:node :wavefold :param :bias :label "sine mode, drive 3" :measure (wavefold-measure "sine" :bias {:drive 3})}
+   {:node :wavefold :param :mix :label "sine mode, drive 4" :measure (wavefold-measure "sine" :mix {:drive 4})}])
 
 (defn summary
   "Slope statistics of `ys` over evenly spaced slider positions."

@@ -12,6 +12,8 @@
 
 (def ^:private noise (processor "noise-processor.js"))
 (def ^:private granular (processor "granular-processor.js"))
+(def ^:private lfo (processor "lfo-processor.js"))
+(def ^:private supersaw (processor "supersaw-processor.js"))
 
 (def ^:private source (h/signal {:kind :noise :seed 5} 48000))
 
@@ -23,6 +25,13 @@
                       :params {:density 200 :grainMs 20 :scanSpray 0.5 :panSpray 1}
                       :messages [{:type "sample" :data source :frames 48000}
                                  {:type "envelope" :table (envelope/tukey-envelope {})}]}))
+
+(defn- render-lfo [shape options]
+  (ffirst (h/render lfo {:frames 48000 :inputs [nil nil] :params {:rate 50}
+                         :options (assoc options :shape shape)})))
+
+(defn- render-supersaw [options]
+  (ffirst (h/render supersaw {:frames 1024 :inputs [] :output-channels [2] :options options})))
 
 (defn- same? [^js a ^js b]
   (and (= (.-length a) (.-length b))
@@ -42,3 +51,15 @@
   (is (not (same-render? (render-granular {:seed 7}) (render-granular {:seed 8}))))
   (testing "without a seed it still sounds"
     (is (> (h/rms (ffirst (render-granular {}))) 0.01))))
+
+(deftest random-lfo-shapes-repeat-with-a-seed
+  (doseq [shape ["s&h" "random"]]
+    (testing shape
+      (is (same? (render-lfo shape {:seed 7}) (render-lfo shape {:seed 7})))
+      (is (not (same? (render-lfo shape {:seed 7}) (render-lfo shape {:seed 8}))))
+      (is (> (h/rms (render-lfo shape {})) 0.1) "without a seed it still moves"))))
+
+(deftest supersaw-phases-repeat
+  (is (same? (render-supersaw {}) (render-supersaw {})) "fixed phases without a seed")
+  (is (same? (render-supersaw {:seed 7}) (render-supersaw {:seed 7})))
+  (is (not (same? (render-supersaw {:seed 7}) (render-supersaw {:seed 8})))))

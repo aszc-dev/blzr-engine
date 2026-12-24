@@ -21,7 +21,11 @@
   (rt/set-param! rt {:id id
                      :param :offset
                      :value (* (midi->freq note) (js/Math.pow 2.0 (/ detune-cents 1200.0)))
-                     :at at}))
+                     :at at})
+  (rt/set-aux-param! rt {:id id
+                         :aux-key :voct
+                         :value (+ (/ (- note 60) 12.0) (/ detune-cents 1200.0))
+                         :at at}))
 
 (defn- template-nodes [graph]
   (let [nodes (:nodes graph)]
@@ -53,6 +57,7 @@
           voice-state (atom {})
           midi-ref    (atom midi-id)
           pressure    (atom 0.0)
+          mod-wheel   (atom 0.0)
           voice-ids   #(voice-ids-for @midi-ref @voice-count)
           detune-of   (fn [id]
                         (if (= :unison (:voicing/mode voicing))
@@ -63,7 +68,11 @@
           press!      (fn [ids value at]
                         (when (and rt @midi-ref)
                           (doseq [id ids]
-                            (rt/set-aux-param! rt {:id id :aux-key :aftertouch :value value :at at}))))]
+                            (rt/set-aux-param! rt {:id id :aux-key :aftertouch :value value :at at}))))
+          turn!       (fn [ids value at]
+                        (when (and rt @midi-ref)
+                          (doseq [id ids]
+                            (rt/set-aux-param! rt {:id id :aux-key :mod-wheel :value value :at at}))))]
       (when rt
         (reconcile/apply-plan! rt ops initial-n))
       {:strategy   :graph-clone
@@ -86,6 +95,8 @@
                               (rt/set-aux-param! rt {:id id :aux-key :velocity :value vel :at at})
                               (when-not tied?
                                 (press! [id] @pressure at)
+                                (turn! [id] @mod-wheel at)
+                                (rt/pulse-aux! rt {:id id :aux-key :trig :at at})
                                 (rt/set-aux-param! rt {:id id :aux-key :gate :value 1.0 :at at})
                                 (rt/emit-event! rt {:source-id id
                                                     :source-handle :gate
@@ -114,6 +125,12 @@
                      ([value at]
                       (reset! pressure value)
                       (press! (voice-ids) value at)))
+       ;; Mod wheel (CC 1) from 0 to 1, of the whole channel.
+       :mod-wheel! (fn mod-wheel!
+                     ([value] (mod-wheel! value nil))
+                     ([value at]
+                      (reset! mod-wheel value)
+                      (turn! (voice-ids) value at)))
        :key-pressure! (fn key-pressure!
                         ([note value] (key-pressure! note value nil))
                         ([note value at]

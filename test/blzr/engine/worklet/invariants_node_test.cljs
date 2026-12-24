@@ -58,6 +58,27 @@
    ;; The invariant cases feed the same signal to the signal and trigger inputs.
    :hold     {:bound (fn [_ in] in)
               :silent? true}
+   :adsr     {:bound (constantly 1)
+              :silent? true}
+   :lfo      {:bound (constantly 1)}
+   :fm-op    {:bound (constantly 1)}
+   ;; Seven voices in phase at mix 1 over the sqrt(7) normalisation.
+   :supersaw {:bound (constantly (js/Math.sqrt 7))}
+   :comb     {:bound (fn [{:keys [feedback]} in] (/ in (- 1 (min 0.995 (js/Math.abs feedback)))))
+              :silent? true
+              :zero-mean? true
+              :settle-s (fn [{:keys [frequency detune feedback]}]
+                          (let [f (max 20 (* frequency (js/Math.pow 2 (/ detune 1200))))
+                                gain (js/Math.abs feedback)]
+                            (max 0.5 (/ 10 (* f (- (js/Math.log (max 1e-9 gain))))))))}
+   :wavefold {:bound (fn [_ in] (max 1 in))
+              :silent? true
+              :zero-mean? true
+              ;; The crusher's held input aliases to sub-audio frequencies.
+              :self-oscillates? (fn [{:keys [mode]}] (= mode "crush"))}
+   :mux      {:bound (fn [_ in] in)
+              :silent? true
+              :zero-mean? true}
    :slew     {:bound (fn [_ in] in)
               :silent? true
               :monotone {:rise :down :fall :up}}
