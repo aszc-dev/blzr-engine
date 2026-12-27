@@ -408,7 +408,7 @@
 
    :ladder {:name "Ladder"
             :category :effect
-            :capability "Four-pole ladder lowpass with saturating feedback: diode (TB-303), transistor (Moog) or ota (IR3109/CEM3320) mode, with 6, 12 and 18 dB taps."
+            :capability "Four-pole ladder lowpass with saturating feedback: diode after the TB-303, transistor after Moog, or OTA after the IR3109 and CEM3320, with 6, 12 and 18 dB taps."
             :worklet-name "ladder-processor"
             :worklet-options {:numberOfOutputs 4
                               :outputChannelCount [1 1 1 1]
@@ -453,7 +453,7 @@
 
    :svf-hplp {:name "SVF HP+LP"
               :category :effect
-              :capability "Two state variable filters in series, highpass then lowpass, in one oversampled processor (CS-80 dual VCF): independent cutoff, detune and resonance per stage, one shared drive."
+              :capability "Two state variable filters in series, highpass then lowpass, in one oversampled processor after the Yamaha CS-80 dual VCF: independent cutoff, detune and resonance per stage, one shared drive."
               :worklet-name "svf-hplp-processor"
               :worklet-options {:numberOfOutputs 1
                                 :outputChannelCount [1]
@@ -479,7 +479,7 @@
 
    :korg35 {:name "Korg35"
             :category :effect
-            :capability "Two-pole Sallen-Key filter with diode feedback clipping (MS-20): lowpass or highpass without passband loss."
+            :capability "Two-pole Sallen-Key filter with diode feedback clipping, after the MS-20: lowpass or highpass without passband loss."
             :worklet-name "korg35-processor"
             :worklet-options {:numberOfOutputs 1
                               :outputChannelCount [1]
